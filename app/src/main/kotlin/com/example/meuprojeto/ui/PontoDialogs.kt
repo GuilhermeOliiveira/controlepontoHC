@@ -1,0 +1,616 @@
+package com.example.meuprojeto.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberTimePickerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.meuprojeto.data.DayRecord
+import com.example.meuprojeto.data.DefaultTimes
+import com.example.meuprojeto.data.TimeUtils
+import com.example.meuprojeto.ui.icons.PontoIcons
+import com.example.meuprojeto.ui.theme.PontoDimens
+import com.example.meuprojeto.ui.theme.PontoTheme
+import com.example.meuprojeto.ui.theme.tabular
+import java.time.LocalDate
+import java.time.LocalTime
+
+internal enum class TimeField(val label: String, val icon: ImageVector) {
+    ENTRADA("Entrada", PontoIcons.LogIn),
+    ALMOCO_INICIO("Início Almoço", PontoIcons.Coffee),
+    ALMOCO_FIM("Fim Almoço", PontoIcons.Coffee),
+    SAIDA("Saída", PontoIcons.LogOut)
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+internal fun DayEditorSheet(
+    date: LocalDate,
+    initialRecord: DayRecord,
+    defaults: DefaultTimes,
+    onDismiss: () -> Unit,
+    onSave: (DayRecord) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val extended = PontoTheme.colors
+    val haptic = LocalHapticFeedback.current
+
+    var entrada by remember(initialRecord) { mutableStateOf(initialRecord.entrada) }
+    var almocoInicio by remember(initialRecord) { mutableStateOf(initialRecord.almocoInicio) }
+    var almocoFim by remember(initialRecord) { mutableStateOf(initialRecord.almocoFim) }
+    var saida by remember(initialRecord) { mutableStateOf(initialRecord.saida) }
+    var observacao by remember(initialRecord) { mutableStateOf(initialRecord.observacao) }
+    var activePickerField by remember { mutableStateOf<TimeField?>(null) }
+
+    val draftRecord = DayRecord(
+        day = initialRecord.day,
+        entrada = entrada,
+        almocoInicio = almocoInicio,
+        almocoFim = almocoFim,
+        saida = saida,
+        observacao = observacao
+    )
+    val liveTotal = TimeUtils.totalDay(draftRecord)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(topStart = PontoDimens.RadiusXl, topEnd = PontoDimens.RadiusXl)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = PontoDimens.SpaceXl)
+                .padding(bottom = PontoDimens.Space2xl),
+            verticalArrangement = Arrangement.spacedBy(PontoDimens.SpaceLg)
+        ) {
+            // Sheet Header with live calculated Total
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Editar registro",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = date.format(editorDateFormatter).capitalizePt(),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+
+                if (liveTotal != null && !liveTotal.isNegative) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = extended.successContainer
+                    ) {
+                        Text(
+                            text = TimeUtils.formatDuration(liveTotal),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            style = MaterialTheme.typography.titleSmall.tabular(),
+                            fontWeight = FontWeight.Bold,
+                            color = extended.onSuccessContainer
+                        )
+                    }
+                }
+            }
+
+            // 2x2 Tactile Time Cards
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                TimeFieldCard(
+                    field = TimeField.ENTRADA,
+                    value = entrada,
+                    onClick = { activePickerField = TimeField.ENTRADA },
+                    onClear = { entrada = null },
+                    modifier = Modifier.weight(1f)
+                )
+                TimeFieldCard(
+                    field = TimeField.ALMOCO_INICIO,
+                    value = almocoInicio,
+                    onClick = { activePickerField = TimeField.ALMOCO_INICIO },
+                    onClear = { almocoInicio = null },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                TimeFieldCard(
+                    field = TimeField.ALMOCO_FIM,
+                    value = almocoFim,
+                    onClick = { activePickerField = TimeField.ALMOCO_FIM },
+                    onClear = { almocoFim = null },
+                    modifier = Modifier.weight(1f)
+                )
+                TimeFieldCard(
+                    field = TimeField.SAIDA,
+                    value = saida,
+                    onClick = { activePickerField = TimeField.SAIDA },
+                    onClear = { saida = null },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            // Observation + Quick Chips
+            Column(verticalArrangement = Arrangement.spacedBy(PontoDimens.SpaceSm)) {
+                OutlinedTextField(
+                    value = observacao,
+                    onValueChange = { observacao = it },
+                    label = { Text("Atividade / Observação") },
+                    placeholder = { Text("Ex.: Atestado, Feriado ou atividade") },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(PontoDimens.RadiusMd),
+                    singleLine = false,
+                    maxLines = 3
+                )
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf("Atestado", "Feriado", "Folga", "Home Office").forEach { preset ->
+                        AssistChip(
+                            onClick = { observacao = preset },
+                            label = {
+                                Text(
+                                    text = preset,
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            },
+                            shape = RoundedCornerShape(999.dp)
+                        )
+                    }
+                }
+            }
+
+            // Secondary Actions Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        entrada = defaults.entrada
+                        almocoInicio = defaults.almocoInicio
+                        almocoFim = defaults.almocoFim
+                        saida = defaults.saida
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp),
+                    shape = RoundedCornerShape(PontoDimens.RadiusMd)
+                ) {
+                    Icon(
+                        imageVector = PontoIcons.Clock,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Padrão")
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        entrada = null
+                        almocoInicio = null
+                        almocoFim = null
+                        saida = null
+                        observacao = ""
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp),
+                    shape = RoundedCornerShape(PontoDimens.RadiusMd),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error
+                    ),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f))
+                ) {
+                    Icon(
+                        imageVector = PontoIcons.Trash,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Limpar dia")
+                }
+            }
+
+            // Primary Save Button
+            Button(
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onSave(
+                        DayRecord(
+                            day = initialRecord.day,
+                            entrada = entrada,
+                            almocoInicio = almocoInicio,
+                            almocoFim = almocoFim,
+                            saida = saida,
+                            observacao = observacao.trim()
+                        )
+                    )
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp),
+                shape = RoundedCornerShape(PontoDimens.RadiusMd)
+            ) {
+                Icon(
+                    imageVector = PontoIcons.Check,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Salvar alterações",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+
+    activePickerField?.let { field ->
+        val currentValue = when (field) {
+            TimeField.ENTRADA -> entrada ?: defaults.entrada
+            TimeField.ALMOCO_INICIO -> almocoInicio ?: defaults.almocoInicio
+            TimeField.ALMOCO_FIM -> almocoFim ?: defaults.almocoFim
+            TimeField.SAIDA -> saida ?: defaults.saida
+        }
+        val parsed = TimeUtils.parse(currentValue) ?: LocalTime.of(8, 0)
+        TimePickerDialog(
+            title = field.label,
+            initialHour = parsed.hour,
+            initialMinute = parsed.minute,
+            onConfirm = { formatted ->
+                when (field) {
+                    TimeField.ENTRADA -> entrada = formatted
+                    TimeField.ALMOCO_INICIO -> almocoInicio = formatted
+                    TimeField.ALMOCO_FIM -> almocoFim = formatted
+                    TimeField.SAIDA -> saida = formatted
+                }
+                activePickerField = null
+            },
+            onRemove = {
+                when (field) {
+                    TimeField.ENTRADA -> entrada = null
+                    TimeField.ALMOCO_INICIO -> almocoInicio = null
+                    TimeField.ALMOCO_FIM -> almocoFim = null
+                    TimeField.SAIDA -> saida = null
+                }
+                activePickerField = null
+            },
+            onDismiss = { activePickerField = null }
+        )
+    }
+}
+
+@Composable
+internal fun TimeFieldCard(
+    field: TimeField,
+    value: String?,
+    onClick: () -> Unit,
+    onClear: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val extended = PontoTheme.colors
+    val filled = !value.isNullOrBlank()
+
+    Surface(
+        modifier = modifier
+            .clip(RoundedCornerShape(PontoDimens.RadiusMd))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(PontoDimens.RadiusMd),
+        color = if (filled) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+        },
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (filled) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+            } else {
+                extended.cardBorder
+            }
+        )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = field.icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                        tint = if (filled) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                    Text(
+                        text = field.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
+
+                Text(
+                    text = value?.takeIf { it.isNotBlank() } ?: "--:--",
+                    style = MaterialTheme.typography.titleLarge.tabular(),
+                    fontWeight = FontWeight.Bold,
+                    color = if (filled) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                    }
+                )
+            }
+
+            if (filled && onClear != null) {
+                IconButton(
+                    onClick = onClear,
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Icon(
+                        imageVector = PontoIcons.Close,
+                        contentDescription = "Remover ${field.label}",
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun TimePickerDialog(
+    title: String,
+    initialHour: Int,
+    initialMinute: Int,
+    allowRemove: Boolean = true,
+    onConfirm: (String) -> Unit,
+    onRemove: () -> Unit = {},
+    onDismiss: () -> Unit
+) {
+    val pickerState = rememberTimePickerState(
+        initialHour = initialHour,
+        initialMinute = initialMinute,
+        is24Hour = true
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(PontoDimens.RadiusXl),
+        title = {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge
+            )
+        },
+        text = {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                contentAlignment = Alignment.Center
+            ) {
+                TimePicker(state = pickerState)
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (allowRemove) {
+                    TextButton(onClick = onRemove) {
+                        Text(
+                            text = "Remover",
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+                Button(
+                    onClick = {
+                        onConfirm("%02d:%02d".format(pickerState.hour, pickerState.minute))
+                    },
+                    shape = RoundedCornerShape(PontoDimens.RadiusSm)
+                ) {
+                    Text("OK")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancelar")
+            }
+        }
+    )
+}
+
+@Composable
+internal fun DefaultsEditorDialog(
+    initial: DefaultTimes,
+    onDismiss: () -> Unit,
+    onSave: (DefaultTimes) -> Unit
+) {
+    var entrada by remember(initial) { mutableStateOf(initial.entrada) }
+    var almocoInicio by remember(initial) { mutableStateOf(initial.almocoInicio) }
+    var almocoFim by remember(initial) { mutableStateOf(initial.almocoFim) }
+    var saida by remember(initial) { mutableStateOf(initial.saida) }
+    var activePickerField by remember { mutableStateOf<TimeField?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(PontoDimens.RadiusXl),
+        icon = {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = PontoIcons.Sliders,
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp),
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            }
+        },
+        title = {
+            Text(
+                text = "Horários padrão",
+                style = MaterialTheme.typography.titleLarge
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Usados ao aplicar o padrão em um dia ou preencher todos os dias úteis do mês.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                TimeFieldCard(
+                    field = TimeField.ENTRADA,
+                    value = entrada,
+                    onClick = { activePickerField = TimeField.ENTRADA },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                TimeFieldCard(
+                    field = TimeField.ALMOCO_INICIO,
+                    value = almocoInicio,
+                    onClick = { activePickerField = TimeField.ALMOCO_INICIO },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                TimeFieldCard(
+                    field = TimeField.ALMOCO_FIM,
+                    value = almocoFim,
+                    onClick = { activePickerField = TimeField.ALMOCO_FIM },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                TimeFieldCard(
+                    field = TimeField.SAIDA,
+                    value = saida,
+                    onClick = { activePickerField = TimeField.SAIDA },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSave(DefaultTimes(entrada, almocoInicio, almocoFim, saida))
+                },
+                shape = RoundedCornerShape(PontoDimens.RadiusSm)
+            ) {
+                Text("Salvar")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancelar")
+            }
+        }
+    )
+
+    activePickerField?.let { field ->
+        val currentValue = when (field) {
+            TimeField.ENTRADA -> entrada
+            TimeField.ALMOCO_INICIO -> almocoInicio
+            TimeField.ALMOCO_FIM -> almocoFim
+            TimeField.SAIDA -> saida
+        }
+        val parsed = TimeUtils.parse(currentValue) ?: LocalTime.of(8, 0)
+        TimePickerDialog(
+            title = field.label,
+            initialHour = parsed.hour,
+            initialMinute = parsed.minute,
+            allowRemove = false,
+            onConfirm = { formatted ->
+                when (field) {
+                    TimeField.ENTRADA -> entrada = formatted
+                    TimeField.ALMOCO_INICIO -> almocoInicio = formatted
+                    TimeField.ALMOCO_FIM -> almocoFim = formatted
+                    TimeField.SAIDA -> saida = formatted
+                }
+                activePickerField = null
+            },
+            onDismiss = { activePickerField = null }
+        )
+    }
+}

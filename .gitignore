@@ -1,0 +1,22 @@
+# Gradle & Android Studio
+*.iml
+.gradle/
+/local.properties
+/.idea/
+.DS_Store
+/build/
+/app/build/
+/captures/
+.externalNativeBuild/
+.cxx/
+
+# Build artifacts & local outputs
+*.apk
+*.aab
+*.ap_
+*.dex
+Teste/saida_exemplo.xlsx
+
+# Local reference / design tooling files
+Planilha de Horas 11.xlsx
+design-system/
