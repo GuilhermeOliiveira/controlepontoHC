@@ -24,6 +24,8 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -50,12 +52,16 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.meuprojeto.data.DayRecord
+import com.example.meuprojeto.data.DayType
 import com.example.meuprojeto.data.DefaultTimes
+import com.example.meuprojeto.data.Holiday
 import com.example.meuprojeto.data.TimeUtils
 import com.example.meuprojeto.ui.icons.PontoIcons
 import com.example.meuprojeto.ui.theme.PontoDimens
 import com.example.meuprojeto.ui.theme.PontoTheme
 import com.example.meuprojeto.ui.theme.tabular
+import java.time.DayOfWeek
+import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalTime
 
@@ -71,6 +77,8 @@ internal enum class TimeField(val label: String, val icon: ImageVector) {
 internal fun DayEditorSheet(
     date: LocalDate,
     initialRecord: DayRecord,
+    autoHoliday: Holiday?,
+    isVacationDay: Boolean,
     defaults: DefaultTimes,
     onDismiss: () -> Unit,
     onSave: (DayRecord) -> Unit
@@ -84,6 +92,16 @@ internal fun DayEditorSheet(
     var almocoFim by remember(initialRecord) { mutableStateOf(initialRecord.almocoFim) }
     var saida by remember(initialRecord) { mutableStateOf(initialRecord.saida) }
     var observacao by remember(initialRecord) { mutableStateOf(initialRecord.observacao) }
+    var dayType by remember(initialRecord) {
+        mutableStateOf(
+            when {
+                initialRecord.type != DayType.NORMAL -> initialRecord.type
+                isVacationDay -> DayType.FERIAS
+                autoHoliday != null -> DayType.FERIADO
+                else -> DayType.NORMAL
+            }
+        )
+    }
     var activePickerField by remember { mutableStateOf<TimeField?>(null) }
 
     val draftRecord = DayRecord(
@@ -92,9 +110,16 @@ internal fun DayEditorSheet(
         almocoInicio = almocoInicio,
         almocoFim = almocoFim,
         saida = saida,
-        observacao = observacao
+        observacao = observacao,
+        type = dayType
     )
-    val liveTotal = TimeUtils.totalDay(draftRecord)
+    val rawTotal = TimeUtils.rawTotalDay(draftRecord)
+    val exceedsTenHours = rawTotal != null && rawTotal > TimeUtils.MAX_DAILY_DURATION
+    val isNegativeDuration = rawTotal != null && rawTotal.isNegative
+    val dailyTarget = TimeUtils.expectedDailyDuration(defaults)
+    val isWeekend = date.dayOfWeek == DayOfWeek.SATURDAY || date.dayOfWeek == DayOfWeek.SUNDAY
+    val requirement = if (isWeekend || dayType != DayType.NORMAL) Duration.ZERO else dailyTarget
+    val liveDelta = rawTotal?.takeIf { !it.isNegative && !exceedsTenHours }?.minus(requirement)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -111,7 +136,7 @@ internal fun DayEditorSheet(
                 .padding(bottom = PontoDimens.Space2xl),
             verticalArrangement = Arrangement.spacedBy(PontoDimens.SpaceLg)
         ) {
-            // Sheet Header with live calculated Total
+            // Sheet Header with live calculated Total + Bank Delta
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -119,7 +144,7 @@ internal fun DayEditorSheet(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Editar registro",
+                        text = autoHoliday?.let { "Feriado · ${it.name}" } ?: "Editar registro",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -130,17 +155,128 @@ internal fun DayEditorSheet(
                     )
                 }
 
-                if (liveTotal != null && !liveTotal.isNegative) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = extended.successContainer
+                if (rawTotal != null && !isNegativeDuration) {
+                    Column(horizontalAlignment = Alignment.End) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (exceedsTenHours) {
+                                MaterialTheme.colorScheme.errorContainer
+                            } else {
+                                extended.successContainer
+                            }
+                        ) {
+                            Text(
+                                text = TimeUtils.formatDuration(rawTotal),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                style = MaterialTheme.typography.titleSmall.tabular(),
+                                fontWeight = FontWeight.Bold,
+                                color = if (exceedsTenHours) {
+                                    MaterialTheme.colorScheme.onErrorContainer
+                                } else {
+                                    extended.onSuccessContainer
+                                }
+                            )
+                        }
+                        if (liveDelta != null && !liveDelta.isZero) {
+                            Text(
+                                text = "Banco ${TimeUtils.formatSignedDuration(liveDelta)}",
+                                style = MaterialTheme.typography.labelSmall.tabular(),
+                                fontWeight = FontWeight.Bold,
+                                color = if (liveDelta.isNegative) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    extended.success
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Day Type Selector (Normal / Feriado / Folga / Atestado / Férias)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Classificação do dia",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    DayType.entries.forEach { type ->
+                        val selected = dayType == type
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                dayType = type
+                                if (type == DayType.ATESTADO && observacao.isBlank()) {
+                                    observacao = "Atestado"
+                                } else if (type == DayType.FERIADO && observacao.isBlank()) {
+                                    observacao = autoHoliday?.name ?: "Feriado"
+                                } else if (type == DayType.FOLGA && observacao.isBlank()) {
+                                    observacao = "Folga"
+                                } else if (type == DayType.FERIAS && observacao.isBlank()) {
+                                    observacao = "Férias"
+                                }
+                            },
+                            label = { Text(type.label, style = MaterialTheme.typography.labelMedium) },
+                            leadingIcon = if (selected) {
+                                {
+                                    Icon(
+                                        imageVector = PontoIcons.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        )
+                    }
+                }
+                if (dayType != DayType.NORMAL) {
+                    Text(
+                        text = "Este dia é descontado da meta mensal de horas (não gera saldo negativo).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+
+            // Inline 10-hour Daily Maximum Validation Banner
+            if (exceedsTenHours || isNegativeDuration) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(PontoDimens.RadiusMd),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Icon(
+                            imageVector = PontoIcons.AlertTriangle,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                            tint = MaterialTheme.colorScheme.onErrorContainer
+                        )
                         Text(
-                            text = TimeUtils.formatDuration(liveTotal),
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            style = MaterialTheme.typography.titleSmall.tabular(),
-                            fontWeight = FontWeight.Bold,
-                            color = extended.onSuccessContainer
+                            text = if (exceedsTenHours) {
+                                "Máximo permitido é de 10:00 diárias (atual: ${TimeUtils.formatDuration(rawTotal)}). Ajuste os horários para salvar."
+                            } else {
+                                "A saída não pode ser anterior à entrada."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
                         )
                     }
                 }
@@ -207,12 +343,7 @@ internal fun DayEditorSheet(
                     listOf("Atestado", "Feriado", "Folga", "Home Office").forEach { preset ->
                         AssistChip(
                             onClick = { observacao = preset },
-                            label = {
-                                Text(
-                                    text = preset,
-                                    style = MaterialTheme.typography.labelMedium
-                                )
-                            },
+                            label = { Text(preset, style = MaterialTheme.typography.labelMedium) },
                             shape = RoundedCornerShape(999.dp)
                         )
                     }
@@ -230,6 +361,7 @@ internal fun DayEditorSheet(
                         almocoInicio = defaults.almocoInicio
                         almocoFim = defaults.almocoFim
                         saida = defaults.saida
+                        dayType = DayType.NORMAL
                     },
                     modifier = Modifier
                         .weight(1f)
@@ -252,6 +384,7 @@ internal fun DayEditorSheet(
                         almocoFim = null
                         saida = null
                         observacao = ""
+                        dayType = DayType.NORMAL
                     },
                     modifier = Modifier
                         .weight(1f)
@@ -283,10 +416,12 @@ internal fun DayEditorSheet(
                             almocoInicio = almocoInicio,
                             almocoFim = almocoFim,
                             saida = saida,
-                            observacao = observacao.trim()
+                            observacao = observacao.trim(),
+                            type = dayType
                         )
                     )
                 },
+                enabled = !exceedsTenHours && !isNegativeDuration,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(54.dp),
@@ -454,12 +589,7 @@ internal fun TimePickerDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(PontoDimens.RadiusXl),
-        title = {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleLarge
-            )
-        },
+        title = { Text(title, style = MaterialTheme.typography.titleLarge) },
         text = {
             Box(
                 modifier = Modifier
@@ -474,16 +604,11 @@ internal fun TimePickerDialog(
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (allowRemove) {
                     TextButton(onClick = onRemove) {
-                        Text(
-                            text = "Remover",
-                            color = MaterialTheme.colorScheme.error
-                        )
+                        Text("Remover", color = MaterialTheme.colorScheme.error)
                     }
                 }
                 Button(
-                    onClick = {
-                        onConfirm("%02d:%02d".format(pickerState.hour, pickerState.minute))
-                    },
+                    onClick = { onConfirm("%02d:%02d".format(pickerState.hour, pickerState.minute)) },
                     shape = RoundedCornerShape(PontoDimens.RadiusSm)
                 ) {
                     Text("OK")
@@ -510,6 +635,10 @@ internal fun DefaultsEditorDialog(
     var saida by remember(initial) { mutableStateOf(initial.saida) }
     var activePickerField by remember { mutableStateOf<TimeField?>(null) }
 
+    val probe = DayRecord(1, entrada, almocoInicio, almocoFim, saida)
+    val probeRaw = TimeUtils.rawTotalDay(probe)
+    val invalid = probeRaw == null || probeRaw.isNegative || probeRaw > TimeUtils.MAX_DAILY_DURATION
+
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(PontoDimens.RadiusXl),
@@ -529,53 +658,34 @@ internal fun DefaultsEditorDialog(
                 )
             }
         },
-        title = {
-            Text(
-                text = "Horários padrão",
-                style = MaterialTheme.typography.titleLarge
-            )
-        },
+        title = { Text("Horários padrão", style = MaterialTheme.typography.titleLarge) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Usados ao aplicar o padrão em um dia ou preencher todos os dias úteis do mês.",
+                    text = "Define sua jornada esperada por dia (máximo 10:00 diárias) e os horários usados no preenchimento automático.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                TimeFieldCard(
-                    field = TimeField.ENTRADA,
-                    value = entrada,
-                    onClick = { activePickerField = TimeField.ENTRADA },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                TimeFieldCard(
-                    field = TimeField.ALMOCO_INICIO,
-                    value = almocoInicio,
-                    onClick = { activePickerField = TimeField.ALMOCO_INICIO },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                TimeFieldCard(
-                    field = TimeField.ALMOCO_FIM,
-                    value = almocoFim,
-                    onClick = { activePickerField = TimeField.ALMOCO_FIM },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                TimeFieldCard(
-                    field = TimeField.SAIDA,
-                    value = saida,
-                    onClick = { activePickerField = TimeField.SAIDA },
-                    modifier = Modifier.fillMaxWidth()
-                )
+                if (invalid) {
+                    Text(
+                        text = "A jornada padrão precisa ser positiva e de no máximo 10:00.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                TimeFieldCard(TimeField.ENTRADA, entrada, { activePickerField = TimeField.ENTRADA }, modifier = Modifier.fillMaxWidth())
+                TimeFieldCard(TimeField.ALMOCO_INICIO, almocoInicio, { activePickerField = TimeField.ALMOCO_INICIO }, modifier = Modifier.fillMaxWidth())
+                TimeFieldCard(TimeField.ALMOCO_FIM, almocoFim, { activePickerField = TimeField.ALMOCO_FIM }, modifier = Modifier.fillMaxWidth())
+                TimeFieldCard(TimeField.SAIDA, saida, { activePickerField = TimeField.SAIDA }, modifier = Modifier.fillMaxWidth())
             }
         },
         confirmButton = {
             Button(
-                onClick = {
-                    onSave(DefaultTimes(entrada, almocoInicio, almocoFim, saida))
-                },
+                onClick = { onSave(DefaultTimes(entrada, almocoInicio, almocoFim, saida)) },
+                enabled = !invalid,
                 shape = RoundedCornerShape(PontoDimens.RadiusSm)
             ) {
                 Text("Salvar")

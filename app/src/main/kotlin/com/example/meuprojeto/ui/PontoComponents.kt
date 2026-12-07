@@ -14,12 +14,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -48,7 +50,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
@@ -58,8 +59,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.meuprojeto.data.DayRecord
+import com.example.meuprojeto.data.DayType
 import com.example.meuprojeto.data.DefaultTimes
-import com.example.meuprojeto.data.MonthRecord
+import com.example.meuprojeto.data.Holiday
+import com.example.meuprojeto.data.MonthBalanceSummary
 import com.example.meuprojeto.data.TimeUtils
 import com.example.meuprojeto.ui.icons.PontoIcons
 import com.example.meuprojeto.ui.theme.PontoDimens
@@ -76,14 +79,17 @@ import java.util.Locale
 
 internal val ptBrLocale: Locale = Locale.forLanguageTag("pt-BR")
 internal val monthYearFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("MMMM yyyy", ptBrLocale)
+internal val shortMonthFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM", ptBrLocale)
 internal val todayFullFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("EEEE, dd 'de' MMM", ptBrLocale)
 internal val editorDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("EEEE, dd 'de' MMMM", ptBrLocale)
 internal val shortWeekdayFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE", ptBrLocale)
+internal val brDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("dd/MM/yyyy", ptBrLocale)
 
 internal enum class DayFilter(val label: String) {
     ALL("Todos"),
     LOGGED("Lançados"),
-    PENDING("Pendentes")
+    PENDING("Pendentes"),
+    HOLIDAYS("Feriados / Abonos")
 }
 
 internal fun String.capitalizePt(): String =
@@ -171,6 +177,8 @@ internal fun TodayHeroCard(
     today: LocalDate,
     record: DayRecord,
     defaults: DefaultTimes,
+    todayHoliday: Holiday?,
+    isTodayVacation: Boolean,
     onPunchNow: () -> Unit,
     onEditToday: () -> Unit
 ) {
@@ -193,11 +201,16 @@ internal fun TodayHeroCard(
         else -> 4
     }
 
-    val (statusLabel, statusDotColor) = when (nextStepIndex) {
-        0 -> "Aguardando entrada" to extended.onHeroMuted
-        1 -> "Em expediente" to extended.success
-        2 -> "Em intervalo" to extended.warning
-        3 -> "Retorno registrado" to extended.success
+    val (statusLabel, statusDotColor) = when {
+        isTodayVacation || record.type == DayType.FERIAS -> "Em férias" to extended.warning
+        record.type == DayType.ATESTADO -> "Atestado médico" to extended.warning
+        record.type == DayType.FOLGA -> "Dia de folga" to extended.onHeroMuted
+        todayHoliday != null || record.type == DayType.FERIADO ->
+            (todayHoliday?.name ?: "Feriado") to extended.warning
+        nextStepIndex == 0 -> "Aguardando entrada" to extended.onHeroMuted
+        nextStepIndex == 1 -> "Em expediente" to extended.success
+        nextStepIndex == 2 -> "Em intervalo" to extended.warning
+        nextStepIndex == 3 -> "Retorno registrado" to extended.success
         else -> "Jornada concluída" to extended.success
     }
 
@@ -210,15 +223,7 @@ internal fun TodayHeroCard(
     }
 
     val expectedDailyMinutes = remember(defaults) {
-        TimeUtils.totalDay(
-            DayRecord(
-                day = 1,
-                entrada = defaults.entrada,
-                almocoInicio = defaults.almocoInicio,
-                almocoFim = defaults.almocoFim,
-                saida = defaults.saida
-            )
-        )?.toMinutes()?.coerceAtLeast(60L) ?: 480L
+        TimeUtils.expectedDailyDuration(defaults).toMinutes().coerceAtLeast(60L)
     }
 
     val workedDuration = TimeUtils.totalDay(record)
@@ -266,7 +271,6 @@ internal fun TodayHeroCard(
             .padding(PontoDimens.SpaceXl)
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(PontoDimens.SpaceLg)) {
-            // Top Header: Status + Date on left, Live Clock + Edit on right
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -295,7 +299,9 @@ internal fun TodayHeroCard(
                             Text(
                                 text = statusLabel,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = extended.onHero
+                                color = extended.onHero,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -332,7 +338,6 @@ internal fun TodayHeroCard(
                 }
             }
 
-            // Frosted Glass 4-Step Timeline Strip
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -350,30 +355,10 @@ internal fun TodayHeroCard(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    HeroPunchSlot(
-                        label = "Entrada",
-                        value = record.entrada,
-                        isNext = nextStepIndex == 0,
-                        modifier = Modifier.weight(1f)
-                    )
-                    HeroPunchSlot(
-                        label = "Alm. Ini",
-                        value = record.almocoInicio,
-                        isNext = nextStepIndex == 1,
-                        modifier = Modifier.weight(1f)
-                    )
-                    HeroPunchSlot(
-                        label = "Alm. Fim",
-                        value = record.almocoFim,
-                        isNext = nextStepIndex == 2,
-                        modifier = Modifier.weight(1f)
-                    )
-                    HeroPunchSlot(
-                        label = "Saída",
-                        value = record.saida,
-                        isNext = nextStepIndex == 3,
-                        modifier = Modifier.weight(1f)
-                    )
+                    HeroPunchSlot("Entrada", record.entrada, nextStepIndex == 0, Modifier.weight(1f))
+                    HeroPunchSlot("Alm. Ini", record.almocoInicio, nextStepIndex == 1, Modifier.weight(1f))
+                    HeroPunchSlot("Alm. Fim", record.almocoFim, nextStepIndex == 2, Modifier.weight(1f))
+                    HeroPunchSlot("Saída", record.saida, nextStepIndex == 3, Modifier.weight(1f))
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -383,7 +368,7 @@ internal fun TodayHeroCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Progresso da jornada",
+                            text = "Jornada (máx. 10:00/dia)",
                             style = MaterialTheme.typography.labelSmall,
                             color = extended.onHeroMuted
                         )
@@ -410,7 +395,6 @@ internal fun TodayHeroCard(
                 }
             }
 
-            // Primary Punch CTA Button
             Button(
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -419,7 +403,7 @@ internal fun TodayHeroCard(
                 enabled = canPunch,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(60.dp),
+                    .height(58.dp),
                 shape = RoundedCornerShape(PontoDimens.RadiusMd),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = ctaContainerColor,
@@ -512,91 +496,171 @@ private fun HeroPunchSlot(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun MonthlyKpiRow(
-    selectedMonth: YearMonth,
-    month: MonthRecord
-) {
-    val totalDuration = remember(month) { TimeUtils.totalMonth(month) }
-    val stats = remember(selectedMonth, month) {
-        val daysInMonth = selectedMonth.lengthOfMonth()
-        val weekdays = (1..daysInMonth).count { day ->
-            val dow = selectedMonth.atDay(day).dayOfWeek
-            dow != DayOfWeek.SATURDAY && dow != DayOfWeek.SUNDAY
-        }
-        val loggedDays = month.days.count {
-            it.day in 1..daysInMonth && TimeUtils.totalDay(it)?.let { d -> !d.isNegative } == true
-        }
-        val avgMinutes = if (loggedDays > 0) totalDuration.toMinutes() / loggedDays else 0L
-        Triple(loggedDays, weekdays, Duration.ofMinutes(avgMinutes))
-    }
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(PontoDimens.SpaceSm)
-    ) {
-        KpiCard(
-            label = "Total mensal",
-            value = TimeUtils.formatDuration(totalDuration),
-            highlight = true,
-            modifier = Modifier.weight(1f)
-        )
-        KpiCard(
-            label = "Dias lançados",
-            value = "${stats.first}/${stats.second}",
-            highlight = false,
-            modifier = Modifier.weight(1f)
-        )
-        KpiCard(
-            label = "Média / dia",
-            value = if (stats.first > 0) TimeUtils.formatDuration(stats.third) else "--:--",
-            highlight = false,
-            modifier = Modifier.weight(1f)
-        )
-    }
-}
-
-@Composable
-private fun KpiCard(
-    label: String,
-    value: String,
-    highlight: Boolean,
-    modifier: Modifier = Modifier
+internal fun MonthlyBalanceSummaryCard(
+    summary: MonthBalanceSummary,
+    onFillWeekdays: () -> Unit
 ) {
     val extended = PontoTheme.colors
+    val bankMinutes = summary.overtimeBankDelta.toMinutes()
+    val bankBg = when {
+        bankMinutes > 0 -> extended.successContainer
+        bankMinutes < 0 -> MaterialTheme.colorScheme.errorContainer
+        else -> MaterialTheme.colorScheme.surfaceVariant
+    }
+    val bankFg = when {
+        bankMinutes > 0 -> extended.onSuccessContainer
+        bankMinutes < 0 -> MaterialTheme.colorScheme.onErrorContainer
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val bankStatusText = when {
+        bankMinutes > 0 -> "Banco positivo"
+        bankMinutes < 0 -> "Banco negativo"
+        else -> "Banco zerado"
+    }
+
+    val goalProgress = if (summary.expectedMonthDuration.toMinutes() > 0) {
+        (summary.workedMonthDuration.toMinutes().toFloat() /
+            summary.expectedMonthDuration.toMinutes().toFloat()).coerceIn(0f, 1f)
+    } else {
+        1f
+    }
 
     Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(PontoDimens.RadiusMd),
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(PontoDimens.RadiusLg),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (highlight) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f) else extended.cardBorder
-        ),
+        border = BorderStroke(1.dp, extended.cardBorder),
         shadowElevation = 1.dp
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            modifier = Modifier.padding(PontoDimens.SpaceLg),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Meta do mês (descontando feriados/FDS)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = TimeUtils.formatDuration(summary.workedMonthDuration),
+                            style = MaterialTheme.typography.headlineSmall.tabular(),
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "/ ${TimeUtils.formatDuration(summary.expectedMonthDuration)}",
+                            style = MaterialTheme.typography.titleSmall.tabular(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 2.dp)
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = bankBg
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalAlignment = Alignment.End
+                    ) {
+                        Text(
+                            text = bankStatusText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = bankFg
+                        )
+                        Text(
+                            text = TimeUtils.formatSignedDuration(summary.overtimeBankDelta),
+                            style = MaterialTheme.typography.titleMedium.tabular(),
+                            fontWeight = FontWeight.Bold,
+                            color = bankFg
+                        )
+                    }
+                }
+            }
+
+            LinearProgressIndicator(
+                progress = { goalProgress },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(8.dp)
+                    .clip(RoundedCornerShape(999.dp)),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                strokeCap = StrokeCap.Round
             )
-            Text(
-                text = value,
-                style = MaterialTheme.typography.titleLarge.tabular(),
-                fontWeight = FontWeight.Bold,
-                color = if (highlight) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                maxLines = 1
-            )
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                MiniInfoPill("${summary.requiredWorkdays} dias úteis")
+                if (summary.holidaysCount > 0) {
+                    MiniInfoPill("${summary.holidaysCount} feriado(s) BR/SP")
+                }
+                if (summary.excusedDaysCount > 0) {
+                    MiniInfoPill("${summary.excusedDaysCount} folga/atestado/férias")
+                }
+                MiniInfoPill("Extras: ${TimeUtils.formatDuration(summary.positiveOvertime)}")
+                if (!summary.negativeDeficit.isZero) {
+                    MiniInfoPill("Saídas cedo: -${TimeUtils.formatDuration(summary.negativeDeficit)}")
+                }
+            }
+
+            OutlinedButton(
+                onClick = onFillWeekdays,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp),
+                shape = RoundedCornerShape(PontoDimens.RadiusMd),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+            ) {
+                Icon(
+                    imageVector = PontoIcons.CalendarCheck,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Preencher dias úteis",
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
 
+@Composable
+private fun MiniInfoPill(text: String) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant
+    ) {
+        Text(
+            text = text,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DaySectionHeader(
     activeFilter: DayFilter,
@@ -609,9 +673,10 @@ internal fun DaySectionHeader(
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onBackground
         )
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(PontoDimens.SpaceSm)
+            horizontalArrangement = Arrangement.spacedBy(PontoDimens.SpaceSm),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             DayFilter.entries.forEach { filter ->
                 val selected = filter == activeFilter
@@ -651,11 +716,21 @@ internal fun DaySectionHeader(
 internal fun DayRowCard(
     date: LocalDate,
     record: DayRecord,
+    autoHoliday: Holiday?,
+    isVacationDay: Boolean,
+    dailyTarget: Duration,
     isToday: Boolean,
     onClick: () -> Unit
 ) {
     val extended = PontoTheme.colors
     val isWeekend = date.dayOfWeek == DayOfWeek.SATURDAY || date.dayOfWeek == DayOfWeek.SUNDAY
+    val effectiveType = when {
+        record.type != DayType.NORMAL -> record.type
+        isVacationDay -> DayType.FERIAS
+        autoHoliday != null -> DayType.FERIADO
+        else -> DayType.NORMAL
+    }
+
     val dayTotal = TimeUtils.totalDay(record)
     val hasAnyTime = !record.entrada.isNullOrBlank() ||
         !record.almocoInicio.isNullOrBlank() ||
@@ -663,7 +738,14 @@ internal fun DayRowCard(
         !record.saida.isNullOrBlank()
     val weekdayShort = date.format(shortWeekdayFormatter).replace(".", "").take(3).uppercase(ptBrLocale)
 
-    val cardBg = if (isWeekend && !isToday) extended.weekendSurface else MaterialTheme.colorScheme.surface
+    val dayRequirement = if (isWeekend || effectiveType != DayType.NORMAL) Duration.ZERO else dailyTarget
+    val dayDelta = dayTotal?.takeIf { !it.isNegative }?.minus(dayRequirement)
+
+    val cardBg = when {
+        isToday -> MaterialTheme.colorScheme.surface
+        isWeekend || effectiveType != DayType.NORMAL -> extended.weekendSurface
+        else -> MaterialTheme.colorScheme.surface
+    }
     val cardBorder = when {
         isToday -> BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
         else -> BorderStroke(1.dp, extended.cardBorder)
@@ -671,11 +753,17 @@ internal fun DayRowCard(
 
     val badgeBg = when {
         isToday -> MaterialTheme.colorScheme.primary
+        effectiveType == DayType.FERIADO -> extended.warningContainer
+        effectiveType == DayType.ATESTADO || effectiveType == DayType.FOLGA || effectiveType == DayType.FERIAS ->
+            MaterialTheme.colorScheme.secondaryContainer
         isWeekend -> extended.dateBadgeWeekend
         else -> extended.dateBadgeNeutral
     }
     val badgeFg = when {
         isToday -> MaterialTheme.colorScheme.onPrimary
+        effectiveType == DayType.FERIADO -> extended.onWarningContainer
+        effectiveType == DayType.ATESTADO || effectiveType == DayType.FOLGA || effectiveType == DayType.FERIAS ->
+            MaterialTheme.colorScheme.onSecondaryContainer
         isWeekend -> extended.onDateBadgeWeekend
         else -> extended.onDateBadgeNeutral
     }
@@ -701,9 +789,8 @@ internal fun DayRowCard(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Date Badge
                 Column(
                     modifier = Modifier
                         .width(46.dp)
@@ -725,7 +812,6 @@ internal fun DayRowCard(
                     )
                 }
 
-                // 4 Time Columns
                 Row(
                     modifier = Modifier.weight(1f),
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -736,10 +822,10 @@ internal fun DayRowCard(
                     CompactTimeCell("Saída", record.saida, Modifier.weight(1f))
                 }
 
-                // Status / Total Pill
-                Box(
-                    modifier = Modifier.width(64.dp),
-                    contentAlignment = Alignment.CenterEnd
+                Column(
+                    modifier = Modifier.width(68.dp),
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     when {
                         dayTotal != null && !dayTotal.isNegative -> {
@@ -749,10 +835,22 @@ internal fun DayRowCard(
                             ) {
                                 Text(
                                     text = TimeUtils.formatDuration(dayTotal),
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                     style = MaterialTheme.typography.labelMedium.tabular(),
                                     fontWeight = FontWeight.Bold,
                                     color = extended.onSuccessContainer
+                                )
+                            }
+                            if (dayDelta != null && !dayDelta.isZero) {
+                                Text(
+                                    text = TimeUtils.formatSignedDuration(dayDelta),
+                                    style = MaterialTheme.typography.labelSmall.tabular(),
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (dayDelta.isNegative) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        extended.success
+                                    }
                                 )
                             }
                         }
@@ -770,6 +868,21 @@ internal fun DayRowCard(
                                 )
                             }
                         }
+                        effectiveType != DayType.NORMAL -> {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = badgeBg
+                            ) {
+                                Text(
+                                    text = effectiveType.label,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = badgeFg,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                         else -> {
                             Text(
                                 text = "—",
@@ -782,10 +895,27 @@ internal fun DayRowCard(
                 }
             }
 
-            if (record.observacao.isNotBlank()) {
+            // Holiday / Type / Observation footer chips
+            val statusCaption = buildString {
+                if (effectiveType == DayType.FERIADO && autoHoliday != null) {
+                    append("${autoHoliday.name} (${autoHoliday.scope.label})")
+                } else if (effectiveType != DayType.NORMAL) {
+                    append(effectiveType.label)
+                }
+                if (record.observacao.isNotBlank()) {
+                    if (isNotEmpty()) append(" · ")
+                    append(record.observacao)
+                }
+            }
+
+            if (statusCaption.isNotBlank()) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = extended.obsChipBg
+                    color = if (effectiveType == DayType.FERIADO) {
+                        extended.warningContainer.copy(alpha = 0.6f)
+                    } else {
+                        extended.obsChipBg
+                    }
                 ) {
                     Row(
                         modifier = Modifier
@@ -795,15 +925,15 @@ internal fun DayRowCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(
-                            imageVector = PontoIcons.NoteText,
+                            imageVector = if (effectiveType == DayType.FERIADO) PontoIcons.Calendar else PontoIcons.NoteText,
                             contentDescription = null,
                             modifier = Modifier.size(14.dp),
-                            tint = extended.onObsChip
+                            tint = if (effectiveType == DayType.FERIADO) extended.onWarningContainer else extended.onObsChip
                         )
                         Text(
-                            text = record.observacao,
+                            text = statusCaption,
                             style = MaterialTheme.typography.bodySmall,
-                            color = extended.onObsChip,
+                            color = if (effectiveType == DayType.FERIADO) extended.onWarningContainer else extended.onObsChip,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -843,60 +973,5 @@ private fun CompactTimeCell(
             },
             maxLines = 1
         )
-    }
-}
-
-@Composable
-internal fun PontoBottomBar(
-    monthTotal: Duration,
-    onFillWeekdays: () -> Unit
-) {
-    val extended = PontoTheme.colors
-
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, extended.cardBorder),
-        shadowElevation = 6.dp
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = PontoDimens.SpaceLg, vertical = PontoDimens.SpaceMd),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = "Total do mês",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = TimeUtils.formatDuration(monthTotal),
-                    style = MaterialTheme.typography.headlineSmall.tabular(),
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-
-            OutlinedButton(
-                onClick = onFillWeekdays,
-                modifier = Modifier.height(48.dp),
-                shape = RoundedCornerShape(PontoDimens.RadiusMd),
-                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
-            ) {
-                Icon(
-                    imageVector = PontoIcons.CalendarCheck,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "Preencher úteis",
-                    style = MaterialTheme.typography.labelLarge
-                )
-            }
-        }
     }
 }

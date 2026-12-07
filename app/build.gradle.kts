@@ -11,8 +11,11 @@ android {
     applicationId = "com.example.meuprojeto"
     minSdk = 26
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = 2
+    versionName = "2.0"
+
+    buildConfigField("String", "SUPABASE_URL", "\"https://zzwaxlawfoepvhnqhqul.supabase.co\"")
+    buildConfigField("String", "SUPABASE_KEY", "\"sb_publishable_wP3cAYsCCYPvZpJ4p-ys4g_2fg_M7Jn\"")
   }
 
   buildTypes {
@@ -28,7 +31,7 @@ android {
   buildFeatures {
     compose = true
     aidl = false
-    buildConfig = false
+    buildConfig = true
     shaders = false
   }
 
@@ -59,6 +62,13 @@ dependencies {
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.androidx.activity.compose)
   implementation(libs.kotlinx.serialization.json)
+
+  // Supabase & Ktor
+  implementation(platform(libs.supabase.bom))
+  implementation(libs.supabase.kt)
+  implementation(libs.supabase.auth)
+  implementation(libs.supabase.postgrest)
+  implementation(libs.ktor.client.android)
 
   // Arch Components
   implementation(libs.androidx.lifecycle.runtime.compose)

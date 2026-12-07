@@ -18,10 +18,16 @@ object XlsxExporter {
     private val valueTagRegex = Regex("""<v>.*?</v>""", setOf(RegexOption.DOT_MATCHES_ALL))
 
     /**
-     * Gera uma nova planilha `.xlsx` a partir de [template], preenchendo os dados de [month] em [output].
+     * Gera uma nova planilha `.xlsx` a partir de [template], preenchendo os dados de [month]
+     * (incluindo feriados automáticos BR/SP e períodos de [vacations]) em [output].
      * O chamador é responsável por fechar os streams fornecidos.
      */
-    fun export(template: InputStream, output: OutputStream, month: MonthRecord) {
+    fun export(
+        template: InputStream,
+        output: OutputStream,
+        month: MonthRecord,
+        vacations: List<VacationPeriod> = emptyList()
+    ) {
         val zis = ZipInputStream(template)
         val zos = ZipOutputStream(output)
         var entry = zis.nextEntry
@@ -30,7 +36,7 @@ object XlsxExporter {
             when (entry.name) {
                 "xl/worksheets/sheet1.xml" -> {
                     val xml = zis.readBytes().toString(Charsets.UTF_8)
-                    val updated = updateSheetXml(xml, month)
+                    val updated = updateSheetXml(xml, month, vacations)
                     zos.write(updated.toByteArray(Charsets.UTF_8))
                 }
                 "xl/workbook.xml" -> {
@@ -59,10 +65,15 @@ object XlsxExporter {
         }
     }
 
-    internal fun updateSheetXml(xml: String, month: MonthRecord): String {
+    internal fun updateSheetXml(
+        xml: String,
+        month: MonthRecord,
+        vacations: List<VacationPeriod> = emptyList()
+    ): String {
         val ym = YearMonth.of(month.year, month.month)
         val daysInMonth = ym.lengthOfMonth()
         val byDay = month.days.associateBy { it.day }
+        val autoHolidays = BrazilSpHolidays.holidaysForMonth(ym)
 
         var result = replaceCell(xml, "D6") { styleAttr, _ ->
             """<c r="D6"$styleAttr><v>${TimeUtils.excelSerial(ym)}</v></c>"""
@@ -86,7 +97,27 @@ object XlsxExporter {
 
             result = replaceFormulaValueCell(result, "F$row", dayFractionStr)
 
-            val obs = record?.observacao?.trim().orEmpty()
+            val obs = if (day <= daysInMonth) {
+                val date = ym.atDay(day)
+                val autoHoliday = autoHolidays[day]
+                val isVacationDay = vacations.any { it.contains(date) }
+                val manualObs = record?.observacao?.trim().orEmpty()
+                when {
+                    manualObs.isNotEmpty() -> manualObs
+                    record != null && record.type != DayType.NORMAL -> when (record.type) {
+                        DayType.ATESTADO -> "Atestado"
+                        DayType.FERIADO -> autoHoliday?.name ?: "Feriado"
+                        DayType.FOLGA -> "Folga"
+                        DayType.FERIAS -> "Férias"
+                        DayType.NORMAL -> ""
+                    }
+                    isVacationDay -> "Férias"
+                    autoHoliday != null -> autoHoliday.name
+                    else -> ""
+                }
+            } else {
+                ""
+            }
             result = replaceCell(result, "G$row") { styleAttr, _ ->
                 if (obs.isNotEmpty()) {
                     // Usa inlineStr para evitar modificações na tabela compartilhada sharedStrings.xml

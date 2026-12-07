@@ -2,6 +2,7 @@ package com.example.meuprojeto
 
 import com.example.meuprojeto.data.DayRecord
 import com.example.meuprojeto.data.MonthRecord
+import com.example.meuprojeto.data.VacationPeriod
 import com.example.meuprojeto.data.XlsxExporter
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -37,9 +38,13 @@ class XlsxExporterTest {
             )
         )
 
+        val vacations = listOf(
+            VacationPeriod(id = "v1", startDate = "2026-12-10", endDate = "2026-12-11")
+        )
+
         val outBytes = ByteArrayOutputStream().use { baos ->
             templateFile.inputStream().use { input ->
-                XlsxExporter.export(input, baos, month)
+                XlsxExporter.export(input, baos, month, vacations)
             }
             baos.toByteArray()
         }
@@ -76,6 +81,10 @@ class XlsxExporterTest {
         assertTrue(sheetXml.contains("""<c r="G10" s="10" t="inlineStr"><is><t>Atestado &amp; teste</t></is></c>"""))
         assertTrue(sheetXml.contains("""<c r="G11" s="11"/>"""))
         assertFalse(sheetXml.contains("""<c r="G11" s="11" t="s">"""))
+        // Dia 10 (linha 18) está dentro de período de férias -> "Férias" automático
+        assertTrue(sheetXml.contains("""<c r="G18" s="12" t="inlineStr"><is><t>Férias</t></is></c>"""))
+        // Dia 25/12 (linha 33) é feriado nacional -> "Natal" automático na coluna G
+        assertTrue(sheetXml.contains("""<c r="G33" s="10" t="inlineStr"><is><t>Natal</t></is></c>"""))
         assertTrue(sheetXml.contains("""<c r="C4" s="3" t="s"><v>1</v></c>"""))
         assertTrue(sheetXml.contains("""<c r="D4" s="3" t="s"><v>2</v></c>"""))
         assertTrue(sheetXml.contains("""<mergeCells count="6">"""))
