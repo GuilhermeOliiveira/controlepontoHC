@@ -49,6 +49,7 @@ fun PontoTabContent(
     onJumpToday: () -> Unit,
     onPunchNow: () -> Unit,
     onUpdateDay: (DayRecord) -> Unit,
+    onMoveHoliday: (fromDate: java.time.LocalDate, toDate: java.time.LocalDate, holidayName: String) -> Unit,
     onFillWeekdays: () -> Unit
 ) {
     var showFillWeekdaysConfirm by remember { mutableStateOf(false) }
@@ -65,14 +66,8 @@ fun PontoTabContent(
         (1..state.selectedMonth.lengthOfMonth()).filter { day ->
             val date = state.selectedMonth.atDay(day)
             val rec = byDay[day]
-            val autoHoliday = monthHolidays[day]
             val isVacation = state.vacations.periods.any { it.contains(date) }
-            val effectiveType = when {
-                rec != null && rec.type != DayType.NORMAL -> rec.type
-                isVacation -> DayType.FERIAS
-                autoHoliday != null -> DayType.FERIADO
-                else -> DayType.NORMAL
-            }
+            val effectiveType = TimeUtils.effectiveDayType(rec, monthHolidays[day], isVacation)
             val hasData = rec != null && (
                 !rec.entrada.isNullOrBlank() ||
                     !rec.almocoInicio.isNullOrBlank() ||
@@ -122,7 +117,7 @@ fun PontoTabContent(
                     today = state.today,
                     record = todayRecord,
                     defaults = state.defaults,
-                    todayHoliday = monthHolidays[todayDay],
+                    todayHoliday = TimeUtils.effectiveAutoHoliday(todayRecord, monthHolidays[todayDay]),
                     isTodayVacation = isTodayVacation,
                     onPunchNow = onPunchNow,
                     onEditToday = { editingDay = todayRecord }
@@ -169,7 +164,7 @@ fun PontoTabContent(
                 DayRowCard(
                     date = date,
                     record = record,
-                    autoHoliday = monthHolidays[day],
+                    autoHoliday = TimeUtils.effectiveAutoHoliday(record, monthHolidays[day]),
                     isVacationDay = isVacationDay,
                     dailyTarget = state.monthSummary.dailyTarget,
                     isToday = isToday,
@@ -192,7 +187,8 @@ fun PontoTabContent(
             onSave = { updated ->
                 onUpdateDay(updated)
                 editingDay = null
-            }
+            },
+            onMoveHoliday = onMoveHoliday
         )
     }
 

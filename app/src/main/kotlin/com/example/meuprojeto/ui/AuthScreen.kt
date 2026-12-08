@@ -386,27 +386,6 @@ fun AuthScreen(
                 label = "authFormMode"
             ) { currentMode ->
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    if (currentMode == AuthMode.LOGIN) {
-                        Box(
-                            modifier = Modifier.fillMaxWidth(),
-                            contentAlignment = Alignment.CenterEnd
-                        ) {
-                            TextButton(
-                                onClick = {
-                                    onClearFeedback()
-                                    showForgotPasswordDialog = true
-                                },
-                                enabled = !state.isSubmitting
-                            ) {
-                                Text(
-                                    text = "Esqueci minha senha",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
-                    }
-
                     if (currentMode == AuthMode.SIGN_UP) {
                         OutlinedTextField(
                             value = fullName,
@@ -435,18 +414,19 @@ fun AuthScreen(
                             )
                         )
 
-                        val formattedCpf = remember(cpfDigits) { CpfUtils.format(cpfDigits) }
                         val cpfComplete = cpfDigits.length == 11
                         val cpfValid = remember(cpfDigits) { CpfUtils.isValid(cpfDigits) }
+                        val cpfTransformation = remember { CpfVisualTransformation() }
 
                         OutlinedTextField(
-                            value = formattedCpf,
+                            value = cpfDigits,
                             onValueChange = { input ->
                                 cpfDigits = CpfUtils.digitsOnly(input)
                                 onClearFeedback()
                             },
                             label = { Text("CPF") },
                             placeholder = { Text("000.000.000-00") },
+                            visualTransformation = cpfTransformation,
                             leadingIcon = {
                                 Icon(
                                     imageVector = PontoIcons.IdCard,
@@ -692,7 +672,7 @@ fun AuthScreen(
             }
 
             Text(
-                text = "Seus dados ficam protegidos com autenticação Supabase e sincronizados de forma segura.",
+                text = "Seus dados ficam protegidos e sincronizados na nuvem de forma segura.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,

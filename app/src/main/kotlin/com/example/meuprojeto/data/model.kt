@@ -33,8 +33,42 @@ data class DayRecord(
     val almocoFim: String? = null,
     val saida: String? = null,
     val observacao: String = "",
-    val type: DayType = DayType.NORMAL
+    val type: DayType = DayType.NORMAL,
+    val ignoreAutoHoliday: Boolean = false
 )
+
+/**
+ * Codifica e decodifica a combinação (DayType, ignoreAutoHoliday) na coluna `day_type` do Supabase
+ * sem exigir alteração de esquema SQL.
+ */
+object CloudDayTypeCodec {
+    const val NORMAL_NO_HOLIDAY = "NORMAL_NO_HOLIDAY"
+
+    fun encode(type: DayType, ignoreAutoHoliday: Boolean): String =
+        if (type == DayType.NORMAL && ignoreAutoHoliday) NORMAL_NO_HOLIDAY else type.name
+
+    fun decode(raw: String): Pair<DayType, Boolean> {
+        if (raw == NORMAL_NO_HOLIDAY) return DayType.NORMAL to true
+        val parsed = runCatching { DayType.valueOf(raw) }.getOrDefault(DayType.NORMAL)
+        return parsed to false
+    }
+}
+
+/**
+ * Fila persistente de alterações locais aguardando envio para o Supabase.
+ */
+@Serializable
+data class PendingSyncQueue(
+    val pendingMonths: Set<String> = emptySet(),
+    val pendingVacations: Boolean = false,
+    val pendingDefaults: Boolean = false
+) {
+    val hasPending: Boolean
+        get() = pendingMonths.isNotEmpty() || pendingVacations || pendingDefaults
+
+    val pendingCount: Int
+        get() = pendingMonths.size + (if (pendingVacations) 1 else 0) + (if (pendingDefaults) 1 else 0)
+}
 
 /**
  * Conjunto de registros de ponto pertencentes a um mês específico.
@@ -238,6 +272,23 @@ object TimeUtils {
         return sum
     }
 
+    fun effectiveAutoHoliday(record: DayRecord?, autoHoliday: Holiday?): Holiday? =
+        if (record?.ignoreAutoHoliday == true) null else autoHoliday
+
+    fun effectiveDayType(
+        record: DayRecord?,
+        autoHoliday: Holiday?,
+        isVacationDay: Boolean
+    ): DayType {
+        val activeAutoHoliday = effectiveAutoHoliday(record, autoHoliday)
+        return when {
+            record != null && record.type != DayType.NORMAL -> record.type
+            isVacationDay -> DayType.FERIAS
+            activeAutoHoliday != null -> DayType.FERIADO
+            else -> DayType.NORMAL
+        }
+    }
+
     /**
      * Calcula a meta do mês (descontando fins de semana, feriados BR/SP, folgas, atestados e férias)
      * e o saldo de banco de horas (onde saídas antecipadas subtraem das horas extras acumuladas).
@@ -269,12 +320,7 @@ object TimeUtils {
             val autoHoliday = autoHolidays[day]
             val isInVacation = vacations.any { it.contains(date) }
 
-            val effectiveType = when {
-                record != null && record.type != DayType.NORMAL -> record.type
-                isInVacation -> DayType.FERIAS
-                autoHoliday != null -> DayType.FERIADO
-                else -> DayType.NORMAL
-            }
+            val effectiveType = effectiveDayType(record, autoHoliday, isInVacation)
 
             val isHoliday = effectiveType == DayType.FERIADO
             val isExcused = effectiveType == DayType.FOLGA ||

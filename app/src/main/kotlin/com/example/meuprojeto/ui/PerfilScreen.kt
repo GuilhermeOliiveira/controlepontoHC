@@ -23,7 +23,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -32,6 +34,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,6 +51,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.meuprojeto.data.BrazilSpHolidays
 import com.example.meuprojeto.data.CpfUtils
+import com.example.meuprojeto.data.DayType
 import com.example.meuprojeto.data.DefaultTimes
 import com.example.meuprojeto.data.TimeUtils
 import com.example.meuprojeto.data.UserProfile
@@ -55,11 +59,24 @@ import com.example.meuprojeto.ui.icons.PontoIcons
 import com.example.meuprojeto.ui.theme.PontoDimens
 import com.example.meuprojeto.ui.theme.PontoTheme
 import com.example.meuprojeto.ui.theme.tabular
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneOffset
+
+private data class EditableHolidayItem(
+    val date: LocalDate,
+    val name: String,
+    val scopeLabel: String,
+    val isAutomatic: Boolean,
+    val isRemoved: Boolean
+)
 
 /**
  * Aba "Perfil": exibe e permite editar nome/CPF do usuário autenticado,
- * configurar jornada padrão, visualizar feriados BR/SP, sincronizar com Supabase e encerrar sessão.
+ * configurar jornada padrão, gerenciar feriados BR/SP (remover/restaurar/mudar data),
+ * acompanhar sincronização em tempo real e encerrar sessão.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PerfilTabContent(
     profile: UserProfile,
@@ -67,7 +84,9 @@ fun PerfilTabContent(
     onUpdateProfile: (fullName: String, cpf: String) -> Unit,
     onChangePassword: (newPassword: String, confirmPassword: String) -> Unit,
     onSaveDefaults: (DefaultTimes) -> Unit,
-    onSyncNow: () -> Unit,
+    onRemoveHoliday: (LocalDate) -> Unit,
+    onRestoreHoliday: (LocalDate) -> Unit,
+    onMoveHoliday: (fromDate: LocalDate, toDate: LocalDate, holidayName: String) -> Unit,
     onSignOut: () -> Unit
 ) {
     val extended = PontoTheme.colors
@@ -75,14 +94,66 @@ fun PerfilTabContent(
     var cpfDigits by remember(profile) { mutableStateOf(CpfUtils.digitsOnly(profile.cpf)) }
     var showDefaultsDialog by remember { mutableStateOf(false) }
     var showHolidaysDialog by remember { mutableStateOf(false) }
+    var movingHolidayTarget by remember { mutableStateOf<EditableHolidayItem?>(null) }
     var showChangePasswordDialog by remember { mutableStateOf(false) }
     var showSignOutConfirm by remember { mutableStateOf(false) }
 
-    val formattedCpf = remember(cpfDigits) { CpfUtils.format(cpfDigits) }
     val cpfError = cpfDigits.isNotEmpty() && (cpfDigits.length < 11 || !CpfUtils.isValid(cpfDigits))
+    val cpfTransformation = remember { CpfVisualTransformation() }
     val dailyTarget = TimeUtils.expectedDailyDuration(pontoState.defaults)
     val holidaysYear = pontoState.selectedMonth.year
-    val yearHolidays = remember(holidaysYear) { BrazilSpHolidays.holidaysForYear(holidaysYear) }
+
+    val yearHolidays = remember(holidaysYear, pontoState.yearMonths, pontoState.month) {
+        val autoList = BrazilSpHolidays.holidaysForYear(holidaysYear)
+        val autoDates = autoList.map { it.date }.toSet()
+
+        fun dayRecordAt(date: LocalDate) = when {
+            date.year == pontoState.month.year && date.monthValue == pontoState.month.month ->
+                pontoState.month.days.find { it.day == date.dayOfMonth }
+            date.year == pontoState.selectedOvertimeYear ->
+                pontoState.yearMonths[date.monthValue]?.days?.find { it.day == date.dayOfMonth }
+            else -> null
+        }
+
+        val items = mutableListOf<EditableHolidayItem>()
+        for (h in autoList) {
+            val rec = dayRecordAt(h.date)
+            val removed = rec?.ignoreAutoHoliday == true && rec.type == DayType.NORMAL
+            val customName = rec?.observacao?.trim().orEmpty().ifBlank { h.name }
+            items += EditableHolidayItem(
+                date = h.date,
+                name = if (removed) h.name else customName,
+                scopeLabel = h.scope.label,
+                isAutomatic = true,
+                isRemoved = removed
+            )
+        }
+
+        val monthsSource = if (holidaysYear == pontoState.selectedOvertimeYear) {
+            pontoState.yearMonths
+        } else {
+            mapOf(pontoState.month.month to pontoState.month)
+        }
+        for ((mNum, mRec) in monthsSource) {
+            for (d in mRec.days) {
+                if (d.type == DayType.FERIADO) {
+                    val date = LocalDate.of(holidaysYear, mNum, d.day)
+                    if (date !in autoDates) {
+                        items += EditableHolidayItem(
+                            date = date,
+                            name = d.observacao.trim().ifBlank { "Feriado personalizado" },
+                            scopeLabel = "Personalizado",
+                            isAutomatic = false,
+                            isRemoved = false
+                        )
+                    }
+                }
+            }
+        }
+
+        items.sortedBy { it.date }
+    }
+    val activeHolidaysCount = yearHolidays.count { !it.isRemoved }
 
     val heroGradient = Brush.linearGradient(
         colors = listOf(extended.heroGradientStart, extended.heroGradientMid, extended.heroGradientEnd)
@@ -152,9 +223,9 @@ fun PerfilTabContent(
                         ) {
                             Text(
                                 text = if (profile.provider.equals("google", ignoreCase = true)) {
-                                    "Conta Google · Supabase"
+                                    "Conta Google"
                                 } else {
-                                    "E-mail e Senha · Supabase"
+                                    "E-mail e Senha"
                                 },
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                                 style = MaterialTheme.typography.labelSmall,
@@ -198,10 +269,11 @@ fun PerfilTabContent(
                     )
 
                     OutlinedTextField(
-                        value = formattedCpf,
+                        value = cpfDigits,
                         onValueChange = { cpfDigits = CpfUtils.digitsOnly(it) },
                         label = { Text("CPF") },
                         placeholder = { Text("000.000.000-00") },
+                        visualTransformation = cpfTransformation,
                         leadingIcon = {
                             Icon(PontoIcons.IdCard, contentDescription = null, modifier = Modifier.size(18.dp))
                         },
@@ -254,7 +326,7 @@ fun PerfilTabContent(
                     RuleRow("Horário padrão", "${pontoState.defaults.entrada}–${pontoState.defaults.almocoInicio} / ${pontoState.defaults.almocoFim}–${pontoState.defaults.saida}")
                     RuleRow("Meta diária esperada", TimeUtils.formatDuration(dailyTarget))
                     RuleRow("Limite máximo diário", "10:00 (regra obrigatória)")
-                    RuleRow("Feriados ativos ($holidaysYear)", "${yearHolidays.size} datas (Brasil + SP)")
+                    RuleRow("Feriados ativos ($holidaysYear)", "$activeHolidaysCount datas (Brasil + SP)")
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -287,7 +359,7 @@ fun PerfilTabContent(
             }
         }
 
-        // Sync & Logout Card
+        // Real-Time Cloud Info & Account Actions Card
         item(key = "account_actions") {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -300,32 +372,10 @@ fun PerfilTabContent(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "Conta e nuvem",
+                        text = "Conta",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
-
-                    OutlinedButton(
-                        onClick = onSyncNow,
-                        enabled = !pontoState.isSyncing,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp),
-                        shape = RoundedCornerShape(PontoDimens.RadiusMd)
-                    ) {
-                        if (pontoState.isSyncing) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Sincronizando com Supabase…")
-                        } else {
-                            Icon(PontoIcons.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Sincronizar com Supabase")
-                        }
-                    }
 
                     OutlinedButton(
                         onClick = { showChangePasswordDialog = true },
@@ -379,35 +429,68 @@ fun PerfilTabContent(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(360.dp),
+                        .height(380.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(yearHolidays) { holiday ->
+                    items(yearHolidays, key = { "${it.date}_${it.isAutomatic}" }) { holiday ->
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
                                     text = holiday.date.format(brDateFormatter),
                                     style = MaterialTheme.typography.labelLarge.tabular(),
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = if (holiday.isRemoved) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    }
                                 )
                                 Text(
-                                    text = holiday.scope.label,
+                                    text = if (holiday.isRemoved) "${holiday.scopeLabel} · Removido" else holiday.scopeLabel,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = if (holiday.isRemoved) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
                                 )
                             }
                             Text(
                                 text = holiday.name,
-                                style = MaterialTheme.typography.bodyMedium
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (holiday.isRemoved) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                }
                             )
-                            HorizontalDivider(
-                                modifier = Modifier.padding(top = 6.dp),
-                                color = MaterialTheme.colorScheme.outlineVariant
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                if (holiday.isRemoved) {
+                                    TextButton(onClick = { onRestoreHoliday(holiday.date) }) {
+                                        Text("Restaurar")
+                                    }
+                                } else {
+                                    TextButton(onClick = { movingHolidayTarget = holiday }) {
+                                        Text("Mudar data")
+                                    }
+                                    TextButton(
+                                        onClick = { onRemoveHoliday(holiday.date) },
+                                        colors = ButtonDefaults.textButtonColors(
+                                            contentColor = MaterialTheme.colorScheme.error
+                                        )
+                                    ) {
+                                        Text("Remover")
+                                    }
+                                }
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         }
                     }
                 }
@@ -416,6 +499,34 @@ fun PerfilTabContent(
                 Button(onClick = { showHolidaysDialog = false }) { Text("Fechar") }
             }
         )
+    }
+
+    movingHolidayTarget?.let { target ->
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = target.date.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        )
+        DatePickerDialog(
+            onDismissRequest = { movingHolidayTarget = null },
+            confirmButton = {
+                TextButton(onClick = {
+                    val millis = pickerState.selectedDateMillis
+                    if (millis != null) {
+                        val pickedDate = Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate()
+                        onMoveHoliday(target.date, pickedDate, target.name)
+                    }
+                    movingHolidayTarget = null
+                }) {
+                    Text("Mover")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { movingHolidayTarget = null }) {
+                    Text("Cancelar")
+                }
+            }
+        ) {
+            DatePicker(state = pickerState)
+        }
     }
 
     if (showChangePasswordDialog) {

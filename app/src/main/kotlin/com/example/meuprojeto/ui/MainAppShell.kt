@@ -1,8 +1,10 @@
 package com.example.meuprojeto.ui
 
+import android.content.ClipData
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -10,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -20,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -35,11 +39,13 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -59,9 +65,13 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.meuprojeto.ui.icons.PontoIcons
 import com.example.meuprojeto.ui.theme.PontoDimens
+import com.example.meuprojeto.ui.theme.PontoTheme
 import kotlinx.coroutines.launch
 
 private enum class AppTab(
@@ -158,8 +168,19 @@ private fun MainAppShell(
 ) {
     val pontoState by pontoViewModel.uiState.collectAsState()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+
+    DisposableEffect(lifecycleOwner, authState.profile.id) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                pontoViewModel.onAppResumed()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     var currentTab by rememberSaveable { mutableStateOf(AppTab.PONTO) }
     var showExportMenu by remember { mutableStateOf(false) }
@@ -298,6 +319,11 @@ private fun MainAppShell(
                                                 val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                                     type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                                                     putExtra(Intent.EXTRA_STREAM, uri)
+                                                    clipData = ClipData.newUri(
+                                                        context.contentResolver,
+                                                        pontoViewModel.suggestedFileName(),
+                                                        uri
+                                                    )
                                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                                 }
                                                 context.startActivity(
@@ -355,57 +381,75 @@ private fun MainAppShell(
             }
         }
     ) { innerPadding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            when (currentTab) {
-                AppTab.PONTO -> PontoTabContent(
-                    state = pontoState,
-                    onPreviousMonth = pontoViewModel::previousMonth,
-                    onNextMonth = pontoViewModel::nextMonth,
-                    onJumpToday = pontoViewModel::jumpToCurrentMonth,
-                    onPunchNow = pontoViewModel::punchNow,
-                    onUpdateDay = pontoViewModel::updateDay,
-                    onFillWeekdays = pontoViewModel::fillAllWeekdaysWithDefault
+            if (pontoState.hasPendingSync) {
+                PendingSyncHighlightBanner(
+                    isOnline = pontoState.isOnline,
+                    isSyncing = pontoState.isSyncing,
+                    pendingCount = pontoState.pendingChangesCount,
+                    onPushNow = pontoViewModel::pushPendingChanges
                 )
+            }
 
-                AppTab.HORAS_EXTRAS -> HorasExtrasTabContent(
-                    state = pontoState,
-                    onSelectYear = pontoViewModel::selectOvertimeYear
-                )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                when (currentTab) {
+                    AppTab.PONTO -> PontoTabContent(
+                        state = pontoState,
+                        onPreviousMonth = pontoViewModel::previousMonth,
+                        onNextMonth = pontoViewModel::nextMonth,
+                        onJumpToday = pontoViewModel::jumpToCurrentMonth,
+                        onPunchNow = pontoViewModel::punchNow,
+                        onUpdateDay = pontoViewModel::updateDay,
+                        onMoveHoliday = pontoViewModel::moveHoliday,
+                        onFillWeekdays = pontoViewModel::fillAllWeekdaysWithDefault
+                    )
 
-                AppTab.FERIAS -> FeriasTabContent(
-                    vacations = pontoState.vacations,
-                    today = pontoState.today,
-                    onSavePeriod = pontoViewModel::addOrUpdateVacation,
-                    onDeletePeriod = pontoViewModel::deleteVacation,
-                    onUpdateAllowance = pontoViewModel::updateAnnualVacationAllowance
-                )
+                    AppTab.HORAS_EXTRAS -> HorasExtrasTabContent(
+                        state = pontoState,
+                        onSelectYear = pontoViewModel::selectOvertimeYear
+                    )
 
-                AppTab.PERFIL -> PerfilTabContent(
-                    profile = authState.profile,
-                    pontoState = pontoState,
-                    onUpdateProfile = { name, cpf ->
-                        authViewModel.updateProfile(
-                            fullName = name,
-                            cpf = cpf,
-                            defaults = pontoState.defaults,
-                            annualVacationDays = pontoState.vacations.annualAllowanceDays
-                        ) { feedback ->
-                            scope.launch { snackbarHostState.showSnackbar(feedback) }
-                        }
-                    },
-                    onChangePassword = { newPass, confirmPass ->
-                        authViewModel.updatePassword(newPass, confirmPass) { feedback ->
-                            scope.launch { snackbarHostState.showSnackbar(feedback) }
-                        }
-                    },
-                    onSaveDefaults = pontoViewModel::saveDefaults,
-                    onSyncNow = pontoViewModel::syncNow,
-                    onSignOut = authViewModel::signOut
-                )
+                    AppTab.FERIAS -> FeriasTabContent(
+                        vacations = pontoState.vacations,
+                        today = pontoState.today,
+                        onSavePeriod = pontoViewModel::addOrUpdateVacation,
+                        onDeletePeriod = pontoViewModel::deleteVacation,
+                        onUpdateAllowance = pontoViewModel::updateAnnualVacationAllowance
+                    )
+
+                    AppTab.PERFIL -> PerfilTabContent(
+                        profile = authState.profile,
+                        pontoState = pontoState,
+                        onUpdateProfile = { name, cpf ->
+                            authViewModel.updateProfile(
+                                fullName = name,
+                                cpf = cpf,
+                                defaults = pontoState.defaults,
+                                annualVacationDays = pontoState.vacations.annualAllowanceDays
+                            ) { feedback ->
+                                scope.launch { snackbarHostState.showSnackbar(feedback) }
+                            }
+                        },
+                        onChangePassword = { newPass, confirmPass ->
+                            authViewModel.updatePassword(newPass, confirmPass) { feedback ->
+                                scope.launch { snackbarHostState.showSnackbar(feedback) }
+                            }
+                        },
+                        onSaveDefaults = pontoViewModel::saveDefaults,
+                        onRemoveHoliday = pontoViewModel::removeAutoHoliday,
+                        onRestoreHoliday = pontoViewModel::restoreAutoHoliday,
+                        onMoveHoliday = pontoViewModel::moveHoliday,
+                        onSignOut = authViewModel::signOut
+                    )
+                }
             }
         }
     }
@@ -509,5 +553,123 @@ private fun MainAppShell(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun PendingSyncHighlightBanner(
+    isOnline: Boolean,
+    isSyncing: Boolean,
+    pendingCount: Int,
+    onPushNow: () -> Unit
+) {
+    val extended = PontoTheme.colors
+    val containerColor = if (isOnline) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        extended.warningContainer
+    }
+    val contentColor = if (isOnline) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        extended.onWarningContainer
+    }
+    val borderColor = if (isOnline) {
+        extended.accentCta
+    } else {
+        extended.warning
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = PontoDimens.SpaceLg, vertical = PontoDimens.SpaceXs),
+        shape = RoundedCornerShape(PontoDimens.RadiusLg),
+        color = containerColor,
+        border = BorderStroke(2.dp, borderColor),
+        shadowElevation = 3.dp
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = PontoDimens.SpaceMd, vertical = PontoDimens.SpaceMd),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = if (isOnline) PontoIcons.Refresh else PontoIcons.AlertTriangle,
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp),
+                    tint = contentColor
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = if (isOnline) {
+                            "Conexão disponível — enviar alterações"
+                        } else {
+                            "Sem internet · Salvo na memória do celular"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = contentColor
+                    )
+                    Text(
+                        text = if (isOnline) {
+                            "$pendingCount alteração(ões) salva(s) na memória do celular aguardando envio."
+                        } else {
+                            "$pendingCount alteração(ões) guardada(s) localmente. Quando a internet voltar, toque abaixo para enviar."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = contentColor.copy(alpha = 0.9f)
+                    )
+                }
+            }
+
+            Button(
+                onClick = onPushNow,
+                enabled = !isSyncing,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp),
+                shape = RoundedCornerShape(PontoDimens.RadiusMd),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (isOnline) extended.accentCta else extended.onWarningContainer,
+                    contentColor = if (isOnline) extended.onAccentCta else extended.warningContainer
+                )
+            ) {
+                if (isSyncing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = if (isOnline) extended.onAccentCta else extended.warningContainer
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Enviando alterações…",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                } else {
+                    Icon(
+                        imageVector = PontoIcons.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (isOnline) "Enviar alterações agora" else "Tentar enviar agora",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
     }
 }

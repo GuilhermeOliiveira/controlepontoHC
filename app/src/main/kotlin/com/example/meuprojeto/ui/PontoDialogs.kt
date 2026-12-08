@@ -23,6 +23,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -36,6 +38,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
@@ -62,8 +65,10 @@ import com.example.meuprojeto.ui.theme.PontoTheme
 import com.example.meuprojeto.ui.theme.tabular
 import java.time.DayOfWeek
 import java.time.Duration
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
+import java.time.ZoneOffset
 
 internal enum class TimeField(val label: String, val icon: ImageVector) {
     ENTRADA("Entrada", PontoIcons.LogIn),
@@ -81,7 +86,8 @@ internal fun DayEditorSheet(
     isVacationDay: Boolean,
     defaults: DefaultTimes,
     onDismiss: () -> Unit,
-    onSave: (DayRecord) -> Unit
+    onSave: (DayRecord) -> Unit,
+    onMoveHoliday: (fromDate: LocalDate, toDate: LocalDate, holidayName: String) -> Unit = { _, _, _ -> }
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val extended = PontoTheme.colors
@@ -92,17 +98,12 @@ internal fun DayEditorSheet(
     var almocoFim by remember(initialRecord) { mutableStateOf(initialRecord.almocoFim) }
     var saida by remember(initialRecord) { mutableStateOf(initialRecord.saida) }
     var observacao by remember(initialRecord) { mutableStateOf(initialRecord.observacao) }
+    var ignoreAutoHoliday by remember(initialRecord) { mutableStateOf(initialRecord.ignoreAutoHoliday) }
     var dayType by remember(initialRecord) {
-        mutableStateOf(
-            when {
-                initialRecord.type != DayType.NORMAL -> initialRecord.type
-                isVacationDay -> DayType.FERIAS
-                autoHoliday != null -> DayType.FERIADO
-                else -> DayType.NORMAL
-            }
-        )
+        mutableStateOf(TimeUtils.effectiveDayType(initialRecord, autoHoliday, isVacationDay))
     }
     var activePickerField by remember { mutableStateOf<TimeField?>(null) }
+    var pickingMoveHolidayDate by remember { mutableStateOf(false) }
 
     val draftRecord = DayRecord(
         day = initialRecord.day,
@@ -111,7 +112,8 @@ internal fun DayEditorSheet(
         almocoFim = almocoFim,
         saida = saida,
         observacao = observacao,
-        type = dayType
+        type = dayType,
+        ignoreAutoHoliday = ignoreAutoHoliday
     )
     val rawTotal = TimeUtils.rawTotalDay(draftRecord)
     val exceedsTenHours = rawTotal != null && rawTotal > TimeUtils.MAX_DAILY_DURATION
@@ -144,7 +146,11 @@ internal fun DayEditorSheet(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = autoHoliday?.let { "Feriado · ${it.name}" } ?: "Editar registro",
+                        text = when {
+                            autoHoliday != null && !ignoreAutoHoliday -> "Feriado · ${autoHoliday.name}"
+                            autoHoliday != null && ignoreAutoHoliday -> "Feriado automático removido · ${autoHoliday.name}"
+                            else -> "Editar registro"
+                        },
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -210,10 +216,21 @@ internal fun DayEditorSheet(
                             selected = selected,
                             onClick = {
                                 dayType = type
-                                if (type == DayType.ATESTADO && observacao.isBlank()) {
+                                if (type == DayType.NORMAL && autoHoliday != null) {
+                                    ignoreAutoHoliday = true
+                                    val obsTrim = observacao.trim()
+                                    if (obsTrim.equals(autoHoliday.name, ignoreCase = true) ||
+                                        obsTrim.equals("Feriado", ignoreCase = true)
+                                    ) {
+                                        observacao = ""
+                                    }
+                                } else if (type == DayType.FERIADO) {
+                                    ignoreAutoHoliday = false
+                                    if (observacao.isBlank()) {
+                                        observacao = autoHoliday?.name ?: "Feriado"
+                                    }
+                                } else if (type == DayType.ATESTADO && observacao.isBlank()) {
                                     observacao = "Atestado"
-                                } else if (type == DayType.FERIADO && observacao.isBlank()) {
-                                    observacao = autoHoliday?.name ?: "Feriado"
                                 } else if (type == DayType.FOLGA && observacao.isBlank()) {
                                     observacao = "Folga"
                                 } else if (type == DayType.FERIAS && observacao.isBlank()) {
@@ -247,6 +264,97 @@ internal fun DayEditorSheet(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary
                     )
+                }
+
+                if (autoHoliday != null || dayType == DayType.FERIADO) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(PontoDimens.RadiusMd),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, extended.cardBorder)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            when {
+                                autoHoliday != null && !ignoreAutoHoliday && dayType == DayType.FERIADO -> {
+                                    Text(
+                                        text = "Feriado automático: ${autoHoliday.name}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Se a data estiver incorreta ou você trabalhou normalmente:",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                dayType = DayType.NORMAL
+                                                ignoreAutoHoliday = true
+                                                val obsTrim = observacao.trim()
+                                                if (obsTrim.equals(autoHoliday.name, ignoreCase = true) ||
+                                                    obsTrim.equals("Feriado", ignoreCase = true)
+                                                ) {
+                                                    observacao = ""
+                                                }
+                                            },
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(PontoDimens.RadiusSm)
+                                        ) {
+                                            Text("Remover feriado", maxLines = 1)
+                                        }
+                                        OutlinedButton(
+                                            onClick = { pickingMoveHolidayDate = true },
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(PontoDimens.RadiusSm)
+                                        ) {
+                                            Text("Mudar data", maxLines = 1)
+                                        }
+                                    }
+                                }
+                                autoHoliday != null && ignoreAutoHoliday -> {
+                                    Text(
+                                        text = "Feriado automático removido (${autoHoliday.name})",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    OutlinedButton(
+                                        onClick = {
+                                            ignoreAutoHoliday = false
+                                            dayType = DayType.FERIADO
+                                            if (observacao.isBlank()) {
+                                                observacao = autoHoliday.name
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(PontoDimens.RadiusSm)
+                                    ) {
+                                        Text("Restaurar feriado")
+                                    }
+                                }
+                                dayType == DayType.FERIADO -> {
+                                    Text(
+                                        text = "Dia marcado como feriado",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    OutlinedButton(
+                                        onClick = { pickingMoveHolidayDate = true },
+                                        shape = RoundedCornerShape(PontoDimens.RadiusSm)
+                                    ) {
+                                        Text("Mudar data do feriado")
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -385,6 +493,9 @@ internal fun DayEditorSheet(
                         saida = null
                         observacao = ""
                         dayType = DayType.NORMAL
+                        if (autoHoliday != null) {
+                            ignoreAutoHoliday = true
+                        }
                     },
                     modifier = Modifier
                         .weight(1f)
@@ -417,7 +528,12 @@ internal fun DayEditorSheet(
                             almocoFim = almocoFim,
                             saida = saida,
                             observacao = observacao.trim(),
-                            type = dayType
+                            type = dayType,
+                            ignoreAutoHoliday = if (autoHoliday != null && dayType == DayType.NORMAL) {
+                                true
+                            } else {
+                                ignoreAutoHoliday
+                            }
                         )
                     )
                 },
@@ -474,6 +590,36 @@ internal fun DayEditorSheet(
             },
             onDismiss = { activePickerField = null }
         )
+    }
+
+    if (pickingMoveHolidayDate) {
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = date.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        )
+        DatePickerDialog(
+            onDismissRequest = { pickingMoveHolidayDate = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    val millis = pickerState.selectedDateMillis
+                    pickingMoveHolidayDate = false
+                    if (millis != null) {
+                        val pickedDate = Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate()
+                        val name = observacao.trim().ifBlank { autoHoliday?.name ?: "Feriado" }
+                        onMoveHoliday(date, pickedDate, name)
+                        onDismiss()
+                    }
+                }) {
+                    Text("Mover")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pickingMoveHolidayDate = false }) {
+                    Text("Cancelar")
+                }
+            }
+        ) {
+            DatePicker(state = pickerState)
+        }
     }
 }
 

@@ -201,12 +201,13 @@ internal fun TodayHeroCard(
         else -> 4
     }
 
+    val activeHoliday = TimeUtils.effectiveAutoHoliday(record, todayHoliday)
+    val effectiveType = TimeUtils.effectiveDayType(record, todayHoliday, isTodayVacation)
     val (statusLabel, statusDotColor) = when {
-        isTodayVacation || record.type == DayType.FERIAS -> "Em férias" to extended.warning
-        record.type == DayType.ATESTADO -> "Atestado médico" to extended.warning
-        record.type == DayType.FOLGA -> "Dia de folga" to extended.onHeroMuted
-        todayHoliday != null || record.type == DayType.FERIADO ->
-            (todayHoliday?.name ?: "Feriado") to extended.warning
+        effectiveType == DayType.FERIAS -> "Em férias" to extended.warning
+        effectiveType == DayType.ATESTADO -> "Atestado médico" to extended.warning
+        effectiveType == DayType.FOLGA -> "Dia de folga" to extended.onHeroMuted
+        effectiveType == DayType.FERIADO -> (activeHoliday?.name ?: "Feriado") to extended.warning
         nextStepIndex == 0 -> "Aguardando entrada" to extended.onHeroMuted
         nextStepIndex == 1 -> "Em expediente" to extended.success
         nextStepIndex == 2 -> "Em intervalo" to extended.warning
@@ -724,12 +725,8 @@ internal fun DayRowCard(
 ) {
     val extended = PontoTheme.colors
     val isWeekend = date.dayOfWeek == DayOfWeek.SATURDAY || date.dayOfWeek == DayOfWeek.SUNDAY
-    val effectiveType = when {
-        record.type != DayType.NORMAL -> record.type
-        isVacationDay -> DayType.FERIAS
-        autoHoliday != null -> DayType.FERIADO
-        else -> DayType.NORMAL
-    }
+    val activeHoliday = TimeUtils.effectiveAutoHoliday(record, autoHoliday)
+    val effectiveType = TimeUtils.effectiveDayType(record, autoHoliday, isVacationDay)
 
     val dayTotal = TimeUtils.totalDay(record)
     val hasAnyTime = !record.entrada.isNullOrBlank() ||
@@ -897,8 +894,8 @@ internal fun DayRowCard(
 
             // Holiday / Type / Observation footer chips
             val statusCaption = buildString {
-                if (effectiveType == DayType.FERIADO && autoHoliday != null) {
-                    append("${autoHoliday.name} (${autoHoliday.scope.label})")
+                if (effectiveType == DayType.FERIADO && activeHoliday != null) {
+                    append("${activeHoliday.name} (${activeHoliday.scope.label})")
                 } else if (effectiveType != DayType.NORMAL) {
                     append(effectiveType.label)
                 }

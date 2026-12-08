@@ -16,6 +16,8 @@ import com.example.meuprojeto.data.DayType
 import com.example.meuprojeto.data.DefaultTimes
 import com.example.meuprojeto.data.MonthBalanceSummary
 import com.example.meuprojeto.data.MonthRecord
+import com.example.meuprojeto.data.NetworkMonitor
+import com.example.meuprojeto.data.PendingSyncQueue
 import com.example.meuprojeto.data.PontoRepository
 import com.example.meuprojeto.data.TimeUtils
 import com.example.meuprojeto.data.VacationConfig
@@ -33,14 +35,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.YearMonth
+import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 
 /**
- * Estado consolidado das abas Ponto, Horas Extras, Férias e configurações de jornada.
+ * Estado consolidado das abas Ponto, Horas Extras, Férias, Perfil e estado da fila de sincronização.
  */
 data class PontoUiState(
     val userId: String = "",
@@ -51,30 +55,78 @@ data class PontoUiState(
     val today: LocalDate = LocalDate.now(),
     val monthSummary: MonthBalanceSummary = TimeUtils.computeMonthSummary(month, defaults, vacations.periods),
     val selectedOvertimeYear: Int = YearMonth.now().year,
+    val yearMonths: Map<Int, MonthRecord> = emptyMap(),
     val yearSummary: YearOvertimeSummary = TimeUtils.computeYearSummary(selectedOvertimeYear, emptyMap(), defaults, vacations.periods),
-    val isSyncing: Boolean = false
+    val isSyncing: Boolean = false,
+    val isOnline: Boolean = true,
+    val hasPendingSync: Boolean = false,
+    val pendingChangesCount: Int = 0
 )
 
 /**
- * ViewModel principal que coordena registros diários, limite de 10h, feriados BR/SP,
- * banco de horas mensal/anual, controle de férias, sincronização Supabase e exportação `.xlsx`.
+ * ViewModel principal que coordena registros diários, limite de 10h, feriados editáveis BR/SP,
+ * banco de horas mensal/anual, controle de férias, sincronização em tempo real com fila offline
+ * e exportação `.xlsx`.
  */
 class PontoViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = PontoRepository(application)
+    private val networkMonitor = NetworkMonitor(application)
+    private val brDateFmt = DateTimeFormatter.ofPattern("dd/MM/yyyy")
 
-    private val _uiState = MutableStateFlow(PontoUiState())
+    private val _uiState = MutableStateFlow(PontoUiState(isOnline = networkMonitor.isOnline.value))
     val uiState: StateFlow<PontoUiState> = _uiState.asStateFlow()
 
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
     private var currentUserId: String = ""
+    private val syncedYears = mutableSetOf<Int>()
+    private val inFlightGenerations = mutableMapOf<String, Long>()
+    private var nextGenId: Long = 0L
+
+    init {
+        viewModelScope.launch {
+            networkMonitor.isOnline.collect { online ->
+                _uiState.value = _uiState.value.copy(isOnline = online)
+            }
+        }
+    }
+
+    override fun onCleared() {
+        networkMonitor.unregister()
+        super.onCleared()
+    }
 
     fun bindUser(userId: String) {
         if (userId == currentUserId && _uiState.value.userId == userId) return
         currentUserId = userId
+        syncedYears.clear()
+        inFlightGenerations.clear()
         viewModelScope.launch {
-            reloadAll(syncCloud = userId.isNotBlank())
+            reloadAll(syncCloud = false)
+            if (userId.isNotBlank() && networkMonitor.checkOnlineNow()) {
+                reloadAll(syncCloud = true)
+            }
+        }
+    }
+
+    fun onAppResumed() {
+        if (currentUserId.isBlank() || _uiState.value.isSyncing) return
+        if (!networkMonitor.checkOnlineNow()) return
+        viewModelScope.launch {
+            pullCurrentYearsFromCloud()
+            reloadAll(syncCloud = false)
+        }
+    }
+
+    private suspend fun pullCurrentYearsFromCloud() {
+        val overtimeYear = _uiState.value.selectedOvertimeYear
+        val monthYear = _uiState.value.selectedMonth.year
+        val st1 = repository.pullFromCloud(currentUserId, overtimeYear)
+        if (st1 == CloudSyncStatus.SUCCESS) syncedYears.add(overtimeYear)
+        if (monthYear != overtimeYear) {
+            val st2 = repository.pullFromCloud(currentUserId, monthYear)
+            if (st2 == CloudSyncStatus.SUCCESS) syncedYears.add(monthYear)
         }
     }
 
@@ -83,18 +135,17 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
         val ym = _uiState.value.selectedMonth
         val overtimeYear = _uiState.value.selectedOvertimeYear
 
-        if (syncCloud) {
+        if (syncCloud && currentUserId.isNotBlank()) {
             _uiState.value = _uiState.value.copy(isSyncing = true)
-            repository.pullFromCloud(currentUserId, overtimeYear)
-            if (ym.year != overtimeYear) {
-                repository.pullFromCloud(currentUserId, ym.year)
-            }
+            pullCurrentYearsFromCloud()
         }
 
         val defaults = repository.loadDefaults(currentUserId)
         val vacations = repository.loadVacations(currentUserId)
         val month = repository.load(currentUserId, ym)
         val yearMonths = repository.loadYear(currentUserId, overtimeYear)
+        val pending = repository.loadPendingQueue(currentUserId)
+        val pendingCount = visiblePendingCount(pending, inFlightGenerations.keys)
 
         _uiState.value = PontoUiState(
             userId = currentUserId,
@@ -105,27 +156,38 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
             today = today,
             monthSummary = TimeUtils.computeMonthSummary(month, defaults, vacations.periods),
             selectedOvertimeYear = overtimeYear,
+            yearMonths = yearMonths,
             yearSummary = TimeUtils.computeYearSummary(overtimeYear, yearMonths, defaults, vacations.periods),
-            isSyncing = false
+            isSyncing = false,
+            isOnline = networkMonitor.checkOnlineNow(),
+            hasPendingSync = pendingCount > 0,
+            pendingChangesCount = pendingCount
         )
     }
 
-    fun syncNow() {
+    /**
+     * Envia todas as alterações pendentes salvas na memória do celular para a nuvem.
+     */
+    fun pushPendingChanges() {
+        if (currentUserId.isBlank()) return
         viewModelScope.launch {
+            if (!networkMonitor.checkOnlineNow()) {
+                _uiState.value = _uiState.value.copy(isOnline = false)
+                _messages.emit("Sem conexão com a internet no momento. Suas alterações seguem salvas na memória do celular.")
+                return@launch
+            }
             _uiState.value = _uiState.value.copy(isSyncing = true)
-            val status = repository.pullFromCloud(
-                userId = currentUserId,
-                year = _uiState.value.selectedOvertimeYear,
-                forceRetry = true
-            )
+            val status = repository.pushAllPendingToCloud(currentUserId)
             reloadAll(syncCloud = false)
             _messages.emit(
                 when (status) {
-                    CloudSyncStatus.SUCCESS -> "Dados sincronizados com o Supabase."
+                    CloudSyncStatus.SUCCESS -> "Alterações enviadas com sucesso!"
                     CloudSyncStatus.TABLES_NOT_CREATED ->
-                        "Tabelas não criadas no Supabase (404). Execute supabase_schema.sql no SQL Editor."
-                    CloudSyncStatus.FAILED ->
-                        "Sem conexão com o Supabase. Seus dados continuam salvos localmente."
+                        "Tabelas não criadas no servidor (404). Execute supabase_schema.sql no SQL Editor."
+                    CloudSyncStatus.FAILED -> {
+                        val detail = repository.lastSyncError?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                        "Falha ao enviar para a nuvem$detail. Suas alterações continuam salvas no celular."
+                    }
                 }
             )
         }
@@ -145,24 +207,50 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun switchMonth(ym: YearMonth) {
         viewModelScope.launch {
+            if (currentUserId.isNotBlank() && ym.year !in syncedYears && networkMonitor.checkOnlineNow()) {
+                val st = repository.pullFromCloud(currentUserId, ym.year)
+                if (st == CloudSyncStatus.SUCCESS) syncedYears.add(ym.year)
+            }
             val loaded = repository.load(currentUserId, ym)
-            val state = _uiState.value
-            _uiState.value = state.copy(
+            val defaults = repository.loadDefaults(currentUserId)
+            val vacations = repository.loadVacations(currentUserId)
+            val overtimeYear = _uiState.value.selectedOvertimeYear
+            val yearMonths = repository.loadYear(currentUserId, overtimeYear)
+            val pending = repository.loadPendingQueue(currentUserId)
+            val pendingCount = visiblePendingCount(pending, inFlightGenerations.keys)
+
+            _uiState.value = _uiState.value.copy(
                 selectedMonth = ym,
                 month = loaded,
+                defaults = defaults,
+                vacations = vacations,
                 today = LocalDate.now(),
-                monthSummary = TimeUtils.computeMonthSummary(loaded, state.defaults, state.vacations.periods)
+                monthSummary = TimeUtils.computeMonthSummary(loaded, defaults, vacations.periods),
+                yearMonths = yearMonths,
+                yearSummary = TimeUtils.computeYearSummary(overtimeYear, yearMonths, defaults, vacations.periods),
+                isOnline = networkMonitor.checkOnlineNow(),
+                hasPendingSync = pendingCount > 0,
+                pendingChangesCount = pendingCount
             )
         }
     }
 
     fun selectOvertimeYear(year: Int) {
         viewModelScope.launch {
+            if (currentUserId.isNotBlank() && year !in syncedYears && networkMonitor.checkOnlineNow()) {
+                val st = repository.pullFromCloud(currentUserId, year)
+                if (st == CloudSyncStatus.SUCCESS) syncedYears.add(year)
+            }
             val state = _uiState.value
             val yearMonths = repository.loadYear(currentUserId, year)
+            val pending = repository.loadPendingQueue(currentUserId)
+            val pendingCount = visiblePendingCount(pending, inFlightGenerations.keys)
             _uiState.value = state.copy(
                 selectedOvertimeYear = year,
-                yearSummary = TimeUtils.computeYearSummary(year, yearMonths, state.defaults, state.vacations.periods)
+                yearMonths = yearMonths,
+                yearSummary = TimeUtils.computeYearSummary(year, yearMonths, state.defaults, state.vacations.periods),
+                hasPendingSync = pendingCount > 0,
+                pendingChangesCount = pendingCount
             )
         }
     }
@@ -203,7 +291,7 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val newMonth = upsertDay(currentMonthRecord, updated)
-            repository.save(currentUserId, newMonth)
+            saveAndTrySyncMonth(newMonth)
             refreshSummaries(selectedMonth = targetYm, month = newMonth, today = nowDate)
 
             val limitNotice = if (TimeUtils.exceedsDailyLimit(updated)) {
@@ -222,22 +310,156 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
-            val isEmpty = record.entrada.isNullOrBlank() &&
-                record.almocoInicio.isNullOrBlank() &&
-                record.almocoFim.isNullOrBlank() &&
-                record.saida.isNullOrBlank() &&
-                record.observacao.isBlank() &&
-                record.type == DayType.NORMAL
-
-            val current = _uiState.value.month
-            val updatedDays = if (isEmpty) {
-                current.days.filterNot { it.day == record.day }
+            val state = _uiState.value
+            val date = state.selectedMonth.atDay(record.day)
+            val autoHoliday = BrazilSpHolidays.holidayOn(date)
+            val normalized = if (autoHoliday == null) {
+                record.copy(ignoreAutoHoliday = false)
             } else {
-                current.days.filterNot { it.day == record.day } + record
+                record
             }
-            val newMonth = current.copy(days = updatedDays.sortedBy { it.day })
-            repository.save(currentUserId, newMonth)
+
+            val newMonth = applyNormalizedDay(state.month, normalized)
+            saveAndTrySyncMonth(newMonth)
             refreshSummaries(month = newMonth)
+        }
+    }
+
+    /**
+     * Remove um feriado automático ou manual de [date], permitindo ao usuário corrigir datas
+     * ou trabalhar normalmente naquela data.
+     */
+    fun removeAutoHoliday(date: LocalDate) {
+        viewModelScope.launch {
+            val ym = YearMonth.from(date)
+            val monthRecord = if (ym == _uiState.value.selectedMonth) {
+                _uiState.value.month
+            } else {
+                repository.load(currentUserId, ym)
+            }
+
+            val autoHoliday = BrazilSpHolidays.holidayOn(date)
+            val existing = monthRecord.days.find { it.day == date.dayOfMonth }
+                ?: DayRecord(day = date.dayOfMonth)
+
+            val trimmedObs = existing.observacao.trim()
+            val shouldClearObs = existing.type == DayType.FERIADO ||
+                (autoHoliday != null && trimmedObs.equals(autoHoliday.name, ignoreCase = true)) ||
+                trimmedObs.equals("Feriado", ignoreCase = true)
+
+            val updatedRecord = existing.copy(
+                type = DayType.NORMAL,
+                ignoreAutoHoliday = autoHoliday != null,
+                observacao = if (shouldClearObs) "" else existing.observacao
+            )
+
+            val newMonth = applyNormalizedDay(monthRecord, updatedRecord)
+            saveAndTrySyncMonth(newMonth)
+            if (ym == _uiState.value.selectedMonth) {
+                refreshSummaries(month = newMonth)
+            } else {
+                refreshSummaries()
+            }
+            _messages.emit("Feriado removido de ${date.format(brDateFmt)}.")
+        }
+    }
+
+    /**
+     * Restaura o feriado automático em [date] caso tenha sido removido manualmente.
+     */
+    fun restoreAutoHoliday(date: LocalDate) {
+        viewModelScope.launch {
+            val ym = YearMonth.from(date)
+            val monthRecord = if (ym == _uiState.value.selectedMonth) {
+                _uiState.value.month
+            } else {
+                repository.load(currentUserId, ym)
+            }
+
+            val existing = monthRecord.days.find { it.day == date.dayOfMonth } ?: return@launch
+            val updatedRecord = existing.copy(
+                ignoreAutoHoliday = false,
+                type = if (existing.type == DayType.FERIADO) DayType.NORMAL else existing.type
+            )
+            val newMonth = applyNormalizedDay(monthRecord, updatedRecord)
+            saveAndTrySyncMonth(newMonth)
+            if (ym == _uiState.value.selectedMonth) {
+                refreshSummaries(month = newMonth)
+            } else {
+                refreshSummaries()
+            }
+            _messages.emit("Feriado restaurado em ${date.format(brDateFmt)}.")
+        }
+    }
+
+    /**
+     * Move um feriado de [fromDate] para [toDate], removendo-o da data original e aplicando-o na nova data.
+     */
+    fun moveHoliday(fromDate: LocalDate, toDate: LocalDate, holidayName: String) {
+        viewModelScope.launch {
+            if (fromDate == toDate) {
+                _messages.emit("Escolha uma data diferente para mover o feriado.")
+                return@launch
+            }
+
+            val fromYm = YearMonth.from(fromDate)
+            val toYm = YearMonth.from(toDate)
+            val selectedYm = _uiState.value.selectedMonth
+            val cleanName = holidayName.trim().ifBlank { "Feriado" }
+
+            fun clearSourceDay(monthRecord: MonthRecord): MonthRecord {
+                val autoFrom = BrazilSpHolidays.holidayOn(fromDate)
+                val existingFrom = monthRecord.days.find { it.day == fromDate.dayOfMonth }
+                    ?: DayRecord(day = fromDate.dayOfMonth)
+                val obsFrom = existingFrom.observacao.trim()
+                val shouldClearObs = existingFrom.type == DayType.FERIADO ||
+                    obsFrom.equals(cleanName, ignoreCase = true) ||
+                    (autoFrom != null && obsFrom.equals(autoFrom.name, ignoreCase = true)) ||
+                    obsFrom.equals("Feriado", ignoreCase = true)
+
+                val cleared = existingFrom.copy(
+                    type = DayType.NORMAL,
+                    ignoreAutoHoliday = autoFrom != null,
+                    observacao = if (shouldClearObs) "" else existingFrom.observacao
+                )
+                return applyNormalizedDay(monthRecord, cleared)
+            }
+
+            fun applyTargetDay(monthRecord: MonthRecord): MonthRecord {
+                val existingTo = monthRecord.days.find { it.day == toDate.dayOfMonth }
+                    ?: DayRecord(day = toDate.dayOfMonth)
+                val updatedTo = existingTo.copy(
+                    type = DayType.FERIADO,
+                    ignoreAutoHoliday = false,
+                    observacao = cleanName
+                )
+                return applyNormalizedDay(monthRecord, updatedTo)
+            }
+
+            if (fromYm == toYm) {
+                val baseMonth = if (fromYm == selectedYm) _uiState.value.month else repository.load(currentUserId, fromYm)
+                val newMonth = applyTargetDay(clearSourceDay(baseMonth))
+                saveAndTrySyncMonth(newMonth)
+                if (fromYm == selectedYm) {
+                    refreshSummaries(month = newMonth)
+                } else {
+                    refreshSummaries()
+                }
+            } else {
+                val fromBase = if (fromYm == selectedYm) _uiState.value.month else repository.load(currentUserId, fromYm)
+                val toBase = if (toYm == selectedYm) _uiState.value.month else repository.load(currentUserId, toYm)
+                val newFrom = clearSourceDay(fromBase)
+                val newTo = applyTargetDay(toBase)
+                saveAndTrySyncMonth(newFrom)
+                saveAndTrySyncMonth(newTo)
+                when (selectedYm) {
+                    fromYm -> refreshSummaries(month = newFrom)
+                    toYm -> refreshSummaries(month = newTo)
+                    else -> refreshSummaries()
+                }
+            }
+
+            _messages.emit("Feriado \"$cleanName\" movido para ${toDate.format(brDateFmt)}.")
         }
     }
 
@@ -254,10 +476,11 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
                 val date = ym.atDay(day)
                 val dow = date.dayOfWeek
                 if (dow == DayOfWeek.SATURDAY || dow == DayOfWeek.SUNDAY) continue
-                if (autoHolidays.containsKey(day)) continue
-                if (state.vacations.periods.any { it.contains(date) }) continue
 
                 val existing = byDay[day]
+                val activeHoliday = TimeUtils.effectiveAutoHoliday(existing, autoHolidays[day])
+                if (activeHoliday != null) continue
+                if (state.vacations.periods.any { it.contains(date) }) continue
                 if (existing != null && existing.type != DayType.NORMAL) continue
 
                 val allTimesEmpty = existing == null || (
@@ -275,14 +498,15 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
                         almocoInicio = defaults.almocoInicio,
                         almocoFim = defaults.almocoFim,
                         saida = defaults.saida,
-                        type = DayType.NORMAL
+                        type = DayType.NORMAL,
+                        ignoreAutoHoliday = existing?.ignoreAutoHoliday ?: false
                     )
                     count++
                 }
             }
 
             val newMonth = state.month.copy(days = byDay.values.sortedBy { it.day })
-            repository.save(currentUserId, newMonth)
+            saveAndTrySyncMonth(newMonth)
             refreshSummaries(month = newMonth)
             _messages.emit(
                 if (count > 0) "$count dias úteis preenchidos (feriados BR/SP e férias ignorados)."
@@ -298,9 +522,30 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
                 _messages.emit("A jornada padrão não pode ultrapassar 10:00 diárias.")
                 return@launch
             }
-            repository.saveDefaults(currentUserId, defaults)
-            refreshSummaries(defaults = defaults)
-            _messages.emit("Horários padrão salvos.")
+            val userIdSnapshot = currentUserId
+            val onlineNow = userIdSnapshot.isNotBlank() && networkMonitor.checkOnlineNow()
+            if (onlineNow) {
+                val syncKey = "defaults"
+                val gen = ++nextGenId
+                inFlightGenerations[syncKey] = gen
+                repository.saveDefaultsLocal(userIdSnapshot, defaults)
+                refreshSummaries(defaults = defaults)
+                _messages.emit("Horários padrão salvos.")
+                viewModelScope.launch {
+                    repository.pushDefaultsToCloud(userIdSnapshot)
+                    if (inFlightGenerations[syncKey] == gen) {
+                        inFlightGenerations.remove(syncKey)
+                    }
+                    if (userIdSnapshot == currentUserId) {
+                        applyPendingFlags(repository.loadPendingQueue(userIdSnapshot))
+                    }
+                }
+            } else {
+                val pendingAfterSave = repository.saveDefaultsLocal(userIdSnapshot, defaults)
+                applyPendingFlags(pendingAfterSave)
+                refreshSummaries(defaults = defaults)
+                _messages.emit("Horários padrão salvos.")
+            }
         }
     }
 
@@ -310,7 +555,7 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
             val updatedPeriods = (state.vacations.periods.filterNot { it.id == period.id } + period)
                 .sortedBy { it.startDate }
             val updatedConfig = state.vacations.copy(periods = updatedPeriods)
-            repository.saveVacations(currentUserId, updatedConfig)
+            saveAndTrySyncVacations(updatedConfig)
             refreshSummaries(vacations = updatedConfig)
             _messages.emit("Período de férias salvo.")
         }
@@ -322,7 +567,7 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
             val updatedConfig = state.vacations.copy(
                 periods = state.vacations.periods.filterNot { it.id == periodId }
             )
-            repository.saveVacations(currentUserId, updatedConfig)
+            saveAndTrySyncVacations(updatedConfig)
             refreshSummaries(vacations = updatedConfig)
             _messages.emit("Período de férias removido.")
         }
@@ -332,10 +577,81 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val clamped = days.coerceIn(1, 60)
             val updatedConfig = _uiState.value.vacations.copy(annualAllowanceDays = clamped)
-            repository.saveVacations(currentUserId, updatedConfig)
+            saveAndTrySyncVacations(updatedConfig)
             refreshSummaries(vacations = updatedConfig)
             _messages.emit("Saldo anual de férias atualizado para $clamped dias.")
         }
+    }
+
+    private suspend fun saveAndTrySyncMonth(month: MonthRecord) {
+        val userIdSnapshot = currentUserId
+        val ym = YearMonth.of(month.year, month.month)
+        val syncKey = "month:%04d-%02d".format(ym.year, ym.monthValue)
+        if (userIdSnapshot.isNotBlank() && networkMonitor.checkOnlineNow()) {
+            val gen = ++nextGenId
+            inFlightGenerations[syncKey] = gen
+            repository.saveMonthLocal(userIdSnapshot, month)
+            viewModelScope.launch {
+                repository.pushMonthToCloud(userIdSnapshot, ym)
+                if (inFlightGenerations[syncKey] == gen) {
+                    inFlightGenerations.remove(syncKey)
+                }
+                if (userIdSnapshot == currentUserId) {
+                    applyPendingFlags(repository.loadPendingQueue(userIdSnapshot))
+                }
+            }
+        } else {
+            val pendingAfterSave = repository.saveMonthLocal(userIdSnapshot, month)
+            applyPendingFlags(pendingAfterSave)
+        }
+    }
+
+    private suspend fun saveAndTrySyncVacations(config: VacationConfig) {
+        val userIdSnapshot = currentUserId
+        val syncKey = "vacations"
+        if (userIdSnapshot.isNotBlank() && networkMonitor.checkOnlineNow()) {
+            val gen = ++nextGenId
+            inFlightGenerations[syncKey] = gen
+            repository.saveVacationsLocal(userIdSnapshot, config)
+            viewModelScope.launch {
+                repository.pushVacationsToCloud(userIdSnapshot)
+                if (inFlightGenerations[syncKey] == gen) {
+                    inFlightGenerations.remove(syncKey)
+                }
+                if (userIdSnapshot == currentUserId) {
+                    applyPendingFlags(repository.loadPendingQueue(userIdSnapshot))
+                }
+            }
+        } else {
+            val pendingAfterSave = repository.saveVacationsLocal(userIdSnapshot, config)
+            applyPendingFlags(pendingAfterSave)
+        }
+    }
+
+    private fun applyPendingFlags(pending: PendingSyncQueue) {
+        val pendingCount = visiblePendingCount(pending, inFlightGenerations.keys)
+        _uiState.value = _uiState.value.copy(
+            isOnline = networkMonitor.checkOnlineNow(),
+            hasPendingSync = pendingCount > 0,
+            pendingChangesCount = pendingCount
+        )
+    }
+
+    private fun applyNormalizedDay(month: MonthRecord, record: DayRecord): MonthRecord {
+        val isEmpty = record.entrada.isNullOrBlank() &&
+            record.almocoInicio.isNullOrBlank() &&
+            record.almocoFim.isNullOrBlank() &&
+            record.saida.isNullOrBlank() &&
+            record.observacao.isBlank() &&
+            record.type == DayType.NORMAL &&
+            !record.ignoreAutoHoliday
+
+        val updatedDays = if (isEmpty) {
+            month.days.filterNot { it.day == record.day }
+        } else {
+            month.days.filterNot { it.day == record.day } + record
+        }
+        return month.copy(days = updatedDays.sortedBy { it.day })
     }
 
     fun suggestedFileName(): String {
@@ -343,7 +659,8 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Exporta a planilha do mês selecionado diretamente para uma URI escolhida pelo usuário via SAF.
+     * Exporta a planilha do mês selecionado diretamente para uma URI escolhida pelo usuário via SAF,
+     * garantindo truncamento completo antes da gravação binária.
      */
     fun exportTo(uri: Uri) {
         viewModelScope.launch {
@@ -352,12 +669,30 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
                 withContext(Dispatchers.IO) {
                     val bytes = buildExportBytes(month)
                     val resolver = getApplication<Application>().contentResolver
-                    val stream = runCatching { resolver.openOutputStream(uri, "wt") }.getOrNull()
-                        ?: resolver.openOutputStream(uri)
-                        ?: error("Não foi possível abrir o arquivo de destino.")
-                    stream.use { out ->
-                        out.write(bytes)
-                        out.flush()
+                    val wroteViaFd = runCatching {
+                        val pfd = resolver.openFileDescriptor(uri, "wt")
+                            ?: resolver.openFileDescriptor(uri, "w")
+                            ?: return@runCatching false
+                        pfd.use { descriptor ->
+                            FileOutputStream(descriptor.fileDescriptor).use { fos ->
+                                runCatching { fos.channel.truncate(0L) }
+                                fos.write(bytes)
+                                fos.flush()
+                                runCatching { fos.fd.sync() }
+                            }
+                        }
+                        true
+                    }.getOrDefault(false)
+
+                    if (!wroteViaFd) {
+                        val stream = runCatching { resolver.openOutputStream(uri, "rwt") }.getOrNull()
+                            ?: runCatching { resolver.openOutputStream(uri, "wt") }.getOrNull()
+                            ?: resolver.openOutputStream(uri)
+                            ?: error("Não foi possível abrir o arquivo de destino.")
+                        stream.use { out ->
+                            out.write(bytes)
+                            out.flush()
+                        }
                     }
                 }
             }
@@ -394,15 +729,18 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
                         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                             ?: error("Não foi possível criar o arquivo em Downloads.")
                         try {
-                            resolver.openOutputStream(uri)?.use { out ->
-                                out.write(bytes)
-                                out.flush()
-                            } ?: error("Não foi possível gravar o arquivo em Downloads.")
-                            values.clear()
-                            values.put(MediaStore.Downloads.IS_PENDING, 0)
-                            resolver.update(uri, values, null, null)
+                            val out = resolver.openOutputStream(uri, "w")
+                                ?: error("Não foi possível gravar o arquivo em Downloads.")
+                            out.use { stream ->
+                                stream.write(bytes)
+                                stream.flush()
+                            }
+                            val publishValues = ContentValues().apply {
+                                put(MediaStore.Downloads.IS_PENDING, 0)
+                            }
+                            resolver.update(uri, publishValues, null, null)
                         } catch (e: Throwable) {
-                            resolver.delete(uri, null, null)
+                            runCatching { resolver.delete(uri, null, null) }
                             throw e
                         }
                         "Downloads/$fileName"
@@ -460,6 +798,8 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val overtimeYear = _uiState.value.selectedOvertimeYear
         val yearMonths = repository.loadYear(currentUserId, overtimeYear)
+        val pending = repository.loadPendingQueue(currentUserId)
+        val pendingCount = visiblePendingCount(pending, inFlightGenerations.keys)
         _uiState.value = _uiState.value.copy(
             selectedMonth = selectedMonth,
             month = month,
@@ -467,12 +807,25 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
             vacations = vacations,
             today = today,
             monthSummary = TimeUtils.computeMonthSummary(month, defaults, vacations.periods),
-            yearSummary = TimeUtils.computeYearSummary(overtimeYear, yearMonths, defaults, vacations.periods)
+            yearMonths = yearMonths,
+            yearSummary = TimeUtils.computeYearSummary(overtimeYear, yearMonths, defaults, vacations.periods),
+            isOnline = networkMonitor.checkOnlineNow(),
+            hasPendingSync = pendingCount > 0,
+            pendingChangesCount = pendingCount
         )
     }
 
     private fun upsertDay(month: MonthRecord, record: DayRecord): MonthRecord {
         val updated = month.days.filterNot { it.day == record.day } + record
         return month.copy(days = updated.sortedBy { it.day })
+    }
+
+    companion object {
+        internal fun visiblePendingCount(queue: PendingSyncQueue, inFlightKeys: Set<String>): Int {
+            val monthsCount = queue.pendingMonths.count { monthKey -> "month:$monthKey" !in inFlightKeys }
+            val vacationsCount = if (queue.pendingVacations && "vacations" !in inFlightKeys) 1 else 0
+            val defaultsCount = if (queue.pendingDefaults && "defaults" !in inFlightKeys) 1 else 0
+            return monthsCount + vacationsCount + defaultsCount
+        }
     }
 }

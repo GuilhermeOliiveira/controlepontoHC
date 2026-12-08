@@ -1,5 +1,6 @@
 package com.example.meuprojeto
 
+import com.example.meuprojeto.data.CloudDayTypeCodec
 import com.example.meuprojeto.data.DayRecord
 import com.example.meuprojeto.data.DayType
 import com.example.meuprojeto.data.DefaultTimes
@@ -111,5 +112,46 @@ class TimeUtilsTest {
         assertEquals(Duration.ofMinutes(30), yearSummary.totalBankBalance)
         assertEquals(Duration.ofMinutes(60), yearSummary.totalPositiveOvertime)
         assertEquals(Duration.ofMinutes(30), yearSummary.totalNegativeDeficit)
+    }
+
+    @Test
+    fun ignoreAutoHolidayRestoresNormalWorkdayRequirement() {
+        // Julho/2026 sem override tem 22 dias úteis (09/07 feriado SP).
+        val baseSummary = TimeUtils.computeMonthSummary(MonthRecord(2026, 7), DefaultTimes())
+        assertEquals(22, baseSummary.requiredWorkdays)
+        assertEquals(1, baseSummary.holidaysCount)
+
+        // Removendo o feriado automático de 09/07, passa a 23 dias úteis e 0 feriados.
+        val overrideMonth = MonthRecord(
+            year = 2026,
+            month = 7,
+            days = listOf(
+                DayRecord(
+                    day = 9,
+                    entrada = "08:00",
+                    almocoInicio = "11:00",
+                    almocoFim = "12:00",
+                    saida = "17:00",
+                    type = DayType.NORMAL,
+                    ignoreAutoHoliday = true
+                )
+            )
+        )
+        val summaryWithOverride = TimeUtils.computeMonthSummary(overrideMonth, DefaultTimes())
+        assertEquals(23, summaryWithOverride.requiredWorkdays)
+        assertEquals(0, summaryWithOverride.holidaysCount)
+        assertEquals(Duration.ZERO, summaryWithOverride.overtimeBankDelta)
+    }
+
+    @Test
+    fun cloudDayTypeCodecRoundTripsAllVariants() {
+        assertEquals("NORMAL_NO_HOLIDAY", CloudDayTypeCodec.encode(DayType.NORMAL, ignoreAutoHoliday = true))
+        assertEquals(DayType.NORMAL to true, CloudDayTypeCodec.decode("NORMAL_NO_HOLIDAY"))
+
+        for (dayType in DayType.entries) {
+            val encoded = CloudDayTypeCodec.encode(dayType, ignoreAutoHoliday = false)
+            assertEquals(dayType.name, encoded)
+            assertEquals(dayType to false, CloudDayTypeCodec.decode(encoded))
+        }
     }
 }
