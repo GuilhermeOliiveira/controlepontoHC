@@ -1,0 +1,198 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --color-primary: #2563EB;
+  --color-on-primary: #FFFFFF;
+  --color-secondary: #3B82F6;
+  --color-on-secondary: #000000;
+  --color-accent: #EA580C;
+  --color-on-accent: #000000;
+  --color-background: #F8FAFC;
+  --color-foreground: #1E293B;
+  --color-card: #FFFFFF;
+  --color-card-foreground: #1E293B;
+  --color-muted: #E9EFF8;
+  --color-muted-foreground: #475569;
+  --color-border: #E2E8F0;
+  --color-destructive: #DC2626;
+  --color-on-destructive: #FFFFFF;
+  --color-ring: #2563EB;
+}
+
+html.dark {
+  --color-primary: #3B82F6;
+  --color-on-primary: #FFFFFF;
+  --color-secondary: #60A5FA;
+  --color-on-secondary: #0F172A;
+  --color-accent: #F97316;
+  --color-on-accent: #0F172A;
+  --color-background: #0B1120;
+  --color-foreground: #F1F5F9;
+  --color-card: #111827;
+  --color-card-foreground: #F1F5F9;
+  --color-muted: #1E293B;
+  --color-muted-foreground: #94A3B8;
+  --color-border: #1E293B;
+  --color-destructive: #EF4444;
+  --color-on-destructive: #FFFFFF;
+  --color-ring: #3B82F6;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--color-background);
+    color: var(--color-foreground);
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  button,
+  a,
+  [role='button'],
+  summary {
+    cursor: pointer;
+  }
+
+  html.dark input,
+  html.dark select,
+  html.dark textarea {
+    color-scheme: dark;
+    color: #F1F5F9;
+  }
+}
+
+/* Dark theme defaults for semantic light-palette utilities used across pages */
+:where(html.dark) .bg-\[\#F8FAFC\] {
+  background-color: #0B1120;
+}
+:where(html.dark) .bg-\[\#F8FAFC\]\/90 {
+  background-color: rgba(11, 17, 32, 0.9);
+}
+:where(html.dark) .bg-white {
+  background-color: #111827;
+}
+:where(html.dark) .bg-\[\#E9EFF8\],
+:where(html.dark) .bg-\[\#E9EFF8\]\/60,
+:where(html.dark) .bg-\[\#E9EFF8\]\/65,
+:where(html.dark) .bg-slate-50,
+:where(html.dark) .bg-slate-50\/90,
+:where(html.dark) .bg-slate-100 {
+  background-color: #162033;
+}
+:where(html.dark) .bg-slate-200,
+:where(html.dark) .bg-slate-200\/60,
+:where(html.dark) .bg-slate-200\/80 {
+  background-color: #1E293B;
+}
+
+:where(html.dark) .text-\[\#1E293B\],
+:where(html.dark) .text-slate-800,
+:where(html.dark) .text-slate-700 {
+  color: #F1F5F9;
+}
+:where(html.dark) .text-\[\#475569\],
+:where(html.dark) .text-\[\#64748B\] {
+  color: #94A3B8;
+}
+:where(html.dark) .text-\[\#2563EB\] {
+  color: #60A5FA;
+}
+
+:where(html.dark) .border-\[\#E2E8F0\],
+:where(html.dark) .border-\[\#CBD5E1\] {
+  border-color: #1E293B;
+}
+
+:where(html.dark) .bg-blue-50,
+:where(html.dark) .bg-blue-50\/75,
+:where(html.dark) .bg-blue-100,
+:where(html.dark) .bg-blue-100\/70 {
+  background-color: rgba(30, 58, 138, 0.35);
+}
+:where(html.dark) .border-blue-200,
+:where(html.dark) .border-blue-300 {
+  border-color: rgba(59, 130, 246, 0.35);
+}
+:where(html.dark) .text-blue-900 {
+  color: #BFDBFE;
+}
+
+:where(html.dark) .bg-emerald-50,
+:where(html.dark) .bg-emerald-50\/70,
+:where(html.dark) .bg-emerald-100 {
+  background-color: rgba(6, 78, 59, 0.35);
+}
+:where(html.dark) .border-emerald-200 {
+  border-color: rgba(16, 185, 129, 0.35);
+}
+:where(html.dark) .text-emerald-700,
+:where(html.dark) .text-emerald-800,
+:where(html.dark) .text-emerald-900 {
+  color: #6EE7B7;
+}
+
+:where(html.dark) .bg-amber-50,
+:where(html.dark) .bg-amber-100 {
+  background-color: rgba(120, 53, 15, 0.35);
+}
+:where(html.dark) .border-amber-200 {
+  border-color: rgba(245, 158, 11, 0.35);
+}
+:where(html.dark) .text-amber-800,
+:where(html.dark) .text-amber-900,
+:where(html.dark) .text-amber-950 {
+  color: #FCD34D;
+}
+
+:where(html.dark) .bg-red-50,
+:where(html.dark) .bg-red-100 {
+  background-color: rgba(127, 29, 29, 0.35);
+}
+:where(html.dark) .border-red-200 {
+  border-color: rgba(239, 68, 68, 0.35);
+}
+:where(html.dark) .text-red-700,
+:where(html.dark) .text-red-800 {
+  color: #FCA5A5;
+}
+
+:where(html.dark) .hover\:bg-slate-50:hover,
+:where(html.dark) .hover\:bg-slate-100:hover,
+:where(html.dark) .hover\:bg-\[\#F8FAFC\]:hover,
+:where(html.dark) .hover\:bg-\[\#E9EFF8\]:hover {
+  background-color: #1E293B;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.hero-gradient {
+  background: linear-gradient(135deg, #1E3A8A 0%, #1D4ED8 55%, #2563EB 100%);
+}
+
+html.dark .hero-gradient {
+  background: linear-gradient(135deg, #0F172A 0%, #1E3A8A 52%, #1D4ED8 100%);
+}
+
+.glass-panel {
+  background: rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

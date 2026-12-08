@@ -17,6 +17,12 @@
 *.dex
 Teste/saida_exemplo.xlsx
 
+# Web build & Firebase cache
+web/node_modules/
+web/dist/
+.firebase/
+firebase-debug.log*
+
 # Local reference / design tooling files
 Planilha de Horas 11.xlsx
 *.csv
