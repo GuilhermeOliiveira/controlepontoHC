@@ -18,6 +18,7 @@ import com.example.meuprojeto.data.DefaultTimes
 import com.example.meuprojeto.data.MonthBalanceSummary
 import com.example.meuprojeto.data.MonthRecord
 import com.example.meuprojeto.data.NetworkMonitor
+import com.example.meuprojeto.data.OvertimeCycleSummary
 import com.example.meuprojeto.data.PendingSyncQueue
 import com.example.meuprojeto.data.PontoRepository
 import com.example.meuprojeto.data.TimeUtils
@@ -26,7 +27,10 @@ import com.example.meuprojeto.data.TurnstileImportPreview
 import com.example.meuprojeto.data.VacationConfig
 import com.example.meuprojeto.data.VacationPeriod
 import com.example.meuprojeto.data.XlsxExporter
+import com.example.meuprojeto.data.XlsxImportPreview
+import com.example.meuprojeto.data.XlsxImporter
 import com.example.meuprojeto.data.YearOvertimeSummary
+import com.example.meuprojeto.notifications.PontoReminderScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -60,11 +64,23 @@ data class PontoUiState(
     val selectedOvertimeYear: Int = YearMonth.now().year,
     val yearMonths: Map<Int, MonthRecord> = emptyMap(),
     val yearSummary: YearOvertimeSummary = TimeUtils.computeYearSummary(selectedOvertimeYear, emptyMap(), defaults, vacations.periods),
+    val currentOvertimeCycle: OvertimeCycleSummary = TimeUtils.computeOvertimeCycleSummary(
+        TimeUtils.overtimeCycleForDate(today),
+        { null },
+        defaults,
+        vacations.periods,
+        today
+    ),
+    val yearOvertimeCycles: List<OvertimeCycleSummary> = TimeUtils.overtimeCyclesForYear(selectedOvertimeYear).map {
+        TimeUtils.computeOvertimeCycleSummary(it, { null }, defaults, vacations.periods, today)
+    },
     val isSyncing: Boolean = false,
     val isOnline: Boolean = true,
     val hasPendingSync: Boolean = false,
     val pendingChangesCount: Int = 0,
-    val turnstileImportPreview: TurnstileImportPreview? = null
+    val turnstileImportPreview: TurnstileImportPreview? = null,
+    val xlsxImportPreview: XlsxImportPreview? = null,
+    val remindersEnabled: Boolean = true
 )
 
 /**
@@ -106,7 +122,11 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
         currentUserId = userId
         syncedYears.clear()
         inFlightGenerations.clear()
-        _uiState.value = _uiState.value.copy(turnstileImportPreview = null)
+        _uiState.value = _uiState.value.copy(
+            turnstileImportPreview = null,
+            xlsxImportPreview = null,
+            remindersEnabled = PontoReminderScheduler.isEnabled(getApplication())
+        )
         viewModelScope.launch {
             reloadAll(syncCloud = false)
             if (userId.isNotBlank() && networkMonitor.checkOnlineNow()) {
@@ -127,12 +147,35 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun pullCurrentYearsFromCloud() {
         val overtimeYear = _uiState.value.selectedOvertimeYear
         val monthYear = _uiState.value.selectedMonth.year
-        val st1 = repository.pullFromCloud(currentUserId, overtimeYear)
-        if (st1 == CloudSyncStatus.SUCCESS) syncedYears.add(overtimeYear)
-        if (monthYear != overtimeYear) {
-            val st2 = repository.pullFromCloud(currentUserId, monthYear)
-            if (st2 == CloudSyncStatus.SUCCESS) syncedYears.add(monthYear)
+        val today = LocalDate.now()
+        val adjacentCycleYear = when {
+            today.monthValue == 1 -> today.year - 1
+            today.monthValue >= 10 -> today.year + 1
+            else -> null
         }
+        val yearsToPull = linkedSetOf(
+            overtimeYear,
+            overtimeYear + 1,
+            monthYear,
+            today.year
+        ).apply {
+            if (adjacentCycleYear != null) add(adjacentCycleYear)
+        }
+        for (y in yearsToPull) {
+            val st = repository.pullFromCloud(currentUserId, y)
+            if (st == CloudSyncStatus.SUCCESS) syncedYears.add(y)
+        }
+    }
+
+    private suspend fun loadCycleMonthsLookup(
+        userId: String,
+        years: Set<Int>
+    ): (YearMonth) -> MonthRecord? {
+        val loadedByYear = mutableMapOf<Int, Map<Int, MonthRecord>>()
+        for (y in years) {
+            loadedByYear[y] = repository.loadYear(userId, y)
+        }
+        return { ym -> loadedByYear[ym.year]?.get(ym.monthValue) }
     }
 
     private suspend fun reloadAll(syncCloud: Boolean) {
@@ -149,6 +192,20 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
         val vacations = repository.loadVacations(currentUserId)
         val month = repository.load(currentUserId, ym)
         val yearMonths = repository.loadYear(currentUserId, overtimeYear)
+        val cycleLookup = loadCycleMonthsLookup(
+            currentUserId,
+            setOf(today.year - 1, today.year, today.year + 1, overtimeYear, overtimeYear + 1)
+        )
+        val currentCycle = TimeUtils.computeOvertimeCycleSummary(
+            TimeUtils.overtimeCycleForDate(today),
+            cycleLookup,
+            defaults,
+            vacations.periods,
+            today
+        )
+        val yearCycles = TimeUtils.overtimeCyclesForYear(overtimeYear).map {
+            TimeUtils.computeOvertimeCycleSummary(it, cycleLookup, defaults, vacations.periods, today)
+        }
         val pending = repository.loadPendingQueue(currentUserId)
         val pendingCount = visiblePendingCount(pending, inFlightGenerations.keys)
 
@@ -163,12 +220,19 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
             selectedOvertimeYear = overtimeYear,
             yearMonths = yearMonths,
             yearSummary = TimeUtils.computeYearSummary(overtimeYear, yearMonths, defaults, vacations.periods),
+            currentOvertimeCycle = currentCycle,
+            yearOvertimeCycles = yearCycles,
             isSyncing = false,
             isOnline = networkMonitor.checkOnlineNow(),
             hasPendingSync = pendingCount > 0,
             pendingChangesCount = pendingCount,
-            turnstileImportPreview = _uiState.value.turnstileImportPreview
+            turnstileImportPreview = _uiState.value.turnstileImportPreview,
+            xlsxImportPreview = _uiState.value.xlsxImportPreview,
+            remindersEnabled = PontoReminderScheduler.isEnabled(getApplication())
         )
+        if (currentUserId.isNotBlank()) {
+            PontoReminderScheduler.scheduleAll(getApplication(), currentUserId, defaults, vacations.periods)
+        }
     }
 
     /**
@@ -211,6 +275,10 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
         switchMonth(YearMonth.now())
     }
 
+    fun selectMonth(ym: YearMonth) {
+        switchMonth(ym)
+    }
+
     private fun switchMonth(ym: YearMonth) {
         viewModelScope.launch {
             if (currentUserId.isNotBlank() && ym.year !in syncedYears && networkMonitor.checkOnlineNow()) {
@@ -220,8 +288,13 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
             val loaded = repository.load(currentUserId, ym)
             val defaults = repository.loadDefaults(currentUserId)
             val vacations = repository.loadVacations(currentUserId)
+            val today = LocalDate.now()
             val overtimeYear = _uiState.value.selectedOvertimeYear
             val yearMonths = repository.loadYear(currentUserId, overtimeYear)
+            val cycleLookup = loadCycleMonthsLookup(
+                currentUserId,
+                setOf(today.year - 1, today.year, today.year + 1, overtimeYear, overtimeYear + 1)
+            )
             val pending = repository.loadPendingQueue(currentUserId)
             val pendingCount = visiblePendingCount(pending, inFlightGenerations.keys)
 
@@ -230,10 +303,20 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
                 month = loaded,
                 defaults = defaults,
                 vacations = vacations,
-                today = LocalDate.now(),
+                today = today,
                 monthSummary = TimeUtils.computeMonthSummary(loaded, defaults, vacations.periods),
                 yearMonths = yearMonths,
                 yearSummary = TimeUtils.computeYearSummary(overtimeYear, yearMonths, defaults, vacations.periods),
+                currentOvertimeCycle = TimeUtils.computeOvertimeCycleSummary(
+                    TimeUtils.overtimeCycleForDate(today),
+                    cycleLookup,
+                    defaults,
+                    vacations.periods,
+                    today
+                ),
+                yearOvertimeCycles = TimeUtils.overtimeCyclesForYear(overtimeYear).map {
+                    TimeUtils.computeOvertimeCycleSummary(it, cycleLookup, defaults, vacations.periods, today)
+                },
                 isOnline = networkMonitor.checkOnlineNow(),
                 hasPendingSync = pendingCount > 0,
                 pendingChangesCount = pendingCount
@@ -247,14 +330,26 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
                 val st = repository.pullFromCloud(currentUserId, year)
                 if (st == CloudSyncStatus.SUCCESS) syncedYears.add(year)
             }
+            if (currentUserId.isNotBlank() && (year + 1) !in syncedYears && networkMonitor.checkOnlineNow()) {
+                val st = repository.pullFromCloud(currentUserId, year + 1)
+                if (st == CloudSyncStatus.SUCCESS) syncedYears.add(year + 1)
+            }
             val state = _uiState.value
+            val today = LocalDate.now()
             val yearMonths = repository.loadYear(currentUserId, year)
+            val cycleLookup = loadCycleMonthsLookup(
+                currentUserId,
+                setOf(today.year - 1, today.year, today.year + 1, year, year + 1)
+            )
             val pending = repository.loadPendingQueue(currentUserId)
             val pendingCount = visiblePendingCount(pending, inFlightGenerations.keys)
             _uiState.value = state.copy(
                 selectedOvertimeYear = year,
                 yearMonths = yearMonths,
                 yearSummary = TimeUtils.computeYearSummary(year, yearMonths, state.defaults, state.vacations.periods),
+                yearOvertimeCycles = TimeUtils.overtimeCyclesForYear(year).map {
+                    TimeUtils.computeOvertimeCycleSummary(it, cycleLookup, state.defaults, state.vacations.periods, today)
+                },
                 hasPendingSync = pendingCount > 0,
                 pendingChangesCount = pendingCount
             )
@@ -552,6 +647,31 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
                 refreshSummaries(defaults = defaults)
                 _messages.emit("Horários padrão salvos.")
             }
+            PontoReminderScheduler.scheduleAll(
+                getApplication(),
+                userIdSnapshot,
+                defaults,
+                _uiState.value.vacations.periods
+            )
+        }
+    }
+
+    fun setRemindersEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            PontoReminderScheduler.setEnabled(getApplication(), enabled)
+            if (enabled) {
+                PontoReminderScheduler.scheduleAll(
+                    getApplication(),
+                    currentUserId.ifBlank { null },
+                    _uiState.value.defaults,
+                    _uiState.value.vacations.periods
+                )
+                _messages.emit("Lembretes ativados (5 min antes da entrada e saída padrão).")
+            } else {
+                PontoReminderScheduler.cancelAll(getApplication())
+                _messages.emit("Lembretes de ponto desativados.")
+            }
+            _uiState.value = _uiState.value.copy(remindersEnabled = enabled)
         }
     }
 
@@ -563,6 +683,7 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
             val updatedConfig = state.vacations.copy(periods = updatedPeriods)
             saveAndTrySyncVacations(updatedConfig)
             refreshSummaries(vacations = updatedConfig)
+            PontoReminderScheduler.scheduleAll(getApplication(), currentUserId, state.defaults, updatedPeriods)
             _messages.emit("Período de férias salvo.")
         }
     }
@@ -570,11 +691,13 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteVacation(periodId: String) {
         viewModelScope.launch {
             val state = _uiState.value
+            val updatedPeriods = state.vacations.periods.filterNot { it.id == periodId }
             val updatedConfig = state.vacations.copy(
-                periods = state.vacations.periods.filterNot { it.id == periodId }
+                periods = updatedPeriods
             )
             saveAndTrySyncVacations(updatedConfig)
             refreshSummaries(vacations = updatedConfig)
+            PontoReminderScheduler.scheduleAll(getApplication(), currentUserId, state.defaults, updatedPeriods)
             _messages.emit("Período de férias removido.")
         }
     }
@@ -640,7 +763,8 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
             isOnline = networkMonitor.checkOnlineNow(),
             hasPendingSync = pendingCount > 0,
             pendingChangesCount = pendingCount,
-            turnstileImportPreview = _uiState.value.turnstileImportPreview
+            turnstileImportPreview = _uiState.value.turnstileImportPreview,
+            xlsxImportPreview = _uiState.value.xlsxImportPreview
         )
     }
 
@@ -666,6 +790,10 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun loadTurnstileCsv(uri: Uri, userCpf: String) {
+        loadSpreadsheetFile(uri, userCpf)
+    }
+
+    fun loadSpreadsheetFile(uri: Uri, userCpf: String) {
         viewModelScope.launch {
             val result = runCatching {
                 withContext(Dispatchers.IO) {
@@ -676,35 +804,128 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
                             if (colIdx >= 0 && cursor.moveToFirst()) cursor.getString(colIdx) else null
                         }
                         ?.takeIf { it.isNotBlank() }
-                        ?: "planilha_catraca.csv"
+                        ?: "planilha_ponto"
 
                     val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
                         ?: error("Não foi possível abrir o arquivo selecionado.")
 
-                    TurnstileCsvImporter.parse(
-                        bytes = bytes,
-                        fileName = displayName,
-                        preferredCpf = userCpf
-                    )
+                    if (XlsxImporter.isZipBytes(bytes) || displayName.endsWith(".xlsx", ignoreCase = true)) {
+                        XlsxImporter.parse(
+                            bytes = bytes,
+                            fileName = displayName,
+                            fallbackYearMonth = _uiState.value.selectedMonth
+                        )
+                    } else {
+                        TurnstileCsvImporter.parse(
+                            bytes = bytes,
+                            fileName = displayName,
+                            preferredCpf = userCpf
+                        )
+                    }
                 }
             }
             result.onSuccess { preview ->
-                _uiState.value = _uiState.value.copy(turnstileImportPreview = preview)
+                when (preview) {
+                    is XlsxImportPreview -> _uiState.value = _uiState.value.copy(xlsxImportPreview = preview)
+                    is TurnstileImportPreview -> _uiState.value = _uiState.value.copy(turnstileImportPreview = preview)
+                }
             }.onFailure { err ->
                 _messages.emit(
-                    "Não foi possível ler a planilha da catraca: ${err.localizedMessage ?: "formato inválido"}"
+                    "Não foi possível ler a planilha: ${err.localizedMessage ?: "formato inválido"}"
                 )
             }
         }
     }
 
+    fun dismissXlsxImport() {
+        _uiState.value = _uiState.value.copy(xlsxImportPreview = null)
+    }
+
+    fun confirmXlsxImport(overwriteExisting: Boolean) {
+        val preview = _uiState.value.xlsxImportPreview ?: return
+        _uiState.value = _uiState.value.copy(xlsxImportPreview = null)
+
+        viewModelScope.launch {
+            val state = _uiState.value
+            val updatedMonths = mutableMapOf<YearMonth, MonthRecord>()
+            var importedCount = 0
+
+            for (impMonth in preview.months) {
+                if (impMonth.days.isEmpty()) continue
+                val ym = YearMonth.of(impMonth.year, impMonth.month)
+                val baseMonth = if (ym == state.selectedMonth) {
+                    state.month
+                } else {
+                    repository.load(currentUserId, ym)
+                }
+                var workingMonth = baseMonth
+                var monthChanged = false
+
+                for (impDay in impMonth.days) {
+                    val existing = workingMonth.days.find { it.day == impDay.day }
+                    val hasExisting = existing != null && (
+                        !existing.entrada.isNullOrBlank() ||
+                            !existing.saida.isNullOrBlank() ||
+                            existing.type != DayType.NORMAL
+                        )
+                    if (!overwriteExisting && hasExisting) continue
+
+                    workingMonth = applyNormalizedDay(
+                        workingMonth,
+                        DayRecord(
+                            day = impDay.day,
+                            entrada = impDay.entrada,
+                            almocoInicio = impDay.almocoInicio,
+                            almocoFim = impDay.almocoFim,
+                            saida = impDay.saida,
+                            observacao = impDay.observacao,
+                            type = impDay.type,
+                            ignoreAutoHoliday = existing?.ignoreAutoHoliday ?: false
+                        )
+                    )
+                    importedCount++
+                    monthChanged = true
+                }
+
+                if (monthChanged) {
+                    saveAndTrySyncMonth(workingMonth)
+                    updatedMonths[ym] = workingMonth
+                }
+            }
+
+            if (updatedMonths.isEmpty()) {
+                _messages.emit("Nenhum dia novo para importar (todos os dias já estavam preenchidos).")
+                return@launch
+            }
+
+            val targetSelectedMonth = if (state.selectedMonth in updatedMonths) {
+                state.selectedMonth
+            } else {
+                updatedMonths.keys.max()
+            }
+            val targetMonth = updatedMonths[targetSelectedMonth] ?: repository.load(currentUserId, targetSelectedMonth)
+            refreshSummaries(selectedMonth = targetSelectedMonth, month = targetMonth)
+            _messages.emit(
+                "Planilha importada: $importedCount dia(s) em ${updatedMonths.size} mês(es)!"
+            )
+        }
+    }
+
     fun dismissTurnstileImport() {
-        _uiState.value = _uiState.value.copy(turnstileImportPreview = null)
+        _uiState.value = _uiState.value.copy(
+            turnstileImportPreview = null,
+            xlsxImportPreview = null,
+            remindersEnabled = PontoReminderScheduler.isEnabled(getApplication())
+        )
     }
 
     fun confirmTurnstileImport(includeDefaultLunch: Boolean, overwriteExisting: Boolean) {
         val preview = _uiState.value.turnstileImportPreview ?: return
-        _uiState.value = _uiState.value.copy(turnstileImportPreview = null)
+        _uiState.value = _uiState.value.copy(
+            turnstileImportPreview = null,
+            xlsxImportPreview = null,
+            remindersEnabled = PontoReminderScheduler.isEnabled(getApplication())
+        )
 
         viewModelScope.launch {
             val state = _uiState.value
@@ -936,6 +1157,10 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val overtimeYear = _uiState.value.selectedOvertimeYear
         val yearMonths = repository.loadYear(currentUserId, overtimeYear)
+        val cycleLookup = loadCycleMonthsLookup(
+            currentUserId,
+            setOf(today.year - 1, today.year, today.year + 1, overtimeYear, overtimeYear + 1)
+        )
         val pending = repository.loadPendingQueue(currentUserId)
         val pendingCount = visiblePendingCount(pending, inFlightGenerations.keys)
         _uiState.value = _uiState.value.copy(
@@ -947,10 +1172,22 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
             monthSummary = TimeUtils.computeMonthSummary(month, defaults, vacations.periods),
             yearMonths = yearMonths,
             yearSummary = TimeUtils.computeYearSummary(overtimeYear, yearMonths, defaults, vacations.periods),
+            currentOvertimeCycle = TimeUtils.computeOvertimeCycleSummary(
+                TimeUtils.overtimeCycleForDate(today),
+                cycleLookup,
+                defaults,
+                vacations.periods,
+                today
+            ),
+            yearOvertimeCycles = TimeUtils.overtimeCyclesForYear(overtimeYear).map {
+                TimeUtils.computeOvertimeCycleSummary(it, cycleLookup, defaults, vacations.periods, today)
+            },
             isOnline = networkMonitor.checkOnlineNow(),
             hasPendingSync = pendingCount > 0,
             pendingChangesCount = pendingCount,
-            turnstileImportPreview = _uiState.value.turnstileImportPreview
+            turnstileImportPreview = _uiState.value.turnstileImportPreview,
+            xlsxImportPreview = _uiState.value.xlsxImportPreview,
+            remindersEnabled = PontoReminderScheduler.isEnabled(getApplication())
         )
     }
 

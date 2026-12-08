@@ -11,6 +11,7 @@
 .cxx/
 
 # Build artifacts & local outputs
+APK/
 *.apk
 *.aab
 *.ap_
@@ -20,6 +21,8 @@ Teste/saida_exemplo.xlsx
 # Web build & Firebase cache
 web/node_modules/
 web/dist/
+web/public/updates/*.apk
+*.tsbuildinfo
 .firebase/
 firebase-debug.log*
 

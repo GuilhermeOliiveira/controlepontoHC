@@ -450,7 +450,17 @@ internal fun DayEditorSheet(
                 ) {
                     listOf("Atestado", "Feriado", "Folga", "Home Office").forEach { preset ->
                         AssistChip(
-                            onClick = { observacao = preset },
+                            onClick = {
+                                observacao = preset
+                                when (preset) {
+                                    "Atestado" -> dayType = DayType.ATESTADO
+                                    "Feriado" -> {
+                                        dayType = DayType.FERIADO
+                                        ignoreAutoHoliday = false
+                                    }
+                                    "Folga" -> dayType = DayType.FOLGA
+                                }
+                            },
                             label = { Text(preset, style = MaterialTheme.typography.labelMedium) },
                             shape = RoundedCornerShape(999.dp)
                         )

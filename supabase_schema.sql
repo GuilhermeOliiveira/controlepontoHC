@@ -77,5 +77,18 @@ create policy "Usuários gerenciam as próprias férias"
     using (auth.uid() = user_id)
     with check (auth.uid() = user_id);
 
--- 4. Recarrega o cache de schema do PostgREST para eliminar erros 404 imediatamente
+-- 4. Bucket público no Supabase Storage para atualizações OTA do APK Android
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('app-updates', 'app-updates', true, 52428800, null)
+on conflict (id) do update
+set public = true,
+    file_size_limit = 52428800,
+    allowed_mime_types = null;
+
+drop policy if exists "Leitura pública dos APKs de atualização" on storage.objects;
+create policy "Leitura pública dos APKs de atualização"
+    on storage.objects for select
+    using (bucket_id = 'app-updates');
+
+-- 5. Recarrega o cache de schema do PostgREST para eliminar erros 404 imediatamente
 notify pgrst, 'reload schema';

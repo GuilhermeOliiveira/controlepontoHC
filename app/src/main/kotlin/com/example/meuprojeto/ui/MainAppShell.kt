@@ -1,9 +1,15 @@
 package com.example.meuprojeto.ui
 
+import android.Manifest
 import android.content.ClipData
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -77,12 +83,18 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.meuprojeto.BuildConfig
 import com.example.meuprojeto.data.DefaultTimes
 import com.example.meuprojeto.data.TurnstileImportPreview
+import com.example.meuprojeto.data.XlsxImportPreview
+import com.example.meuprojeto.notifications.PontoReminderScheduler
 import com.example.meuprojeto.ui.icons.PontoIcons
 import com.example.meuprojeto.ui.theme.PontoDimens
 import com.example.meuprojeto.ui.theme.PontoTheme
 import com.example.meuprojeto.ui.theme.tabular
+import com.example.meuprojeto.updates.AppUpdateInfo
+import com.example.meuprojeto.updates.AppUpdateManager
+import com.example.meuprojeto.updates.AppUpdatePromptBus
 import kotlinx.coroutines.launch
 import java.time.format.DateTimeFormatter
 
@@ -98,7 +110,8 @@ private enum class AppTab(
 }
 
 /**
- * Raiz do app: exibe tela de Login quando não autenticado ou o shell principal com 4 abas quando autenticado.
+ * Raiz do app: exibe tela de carregamento/login/shell principal e gerencia o aviso
+ * automático de nova versão assim que o usuário abre o aplicativo.
  */
 @Composable
 fun ControlePontoApp(
@@ -106,67 +119,210 @@ fun ControlePontoApp(
     pontoViewModel: PontoViewModel = viewModel()
 ) {
     val authState by authViewModel.uiState.collectAsState()
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
 
-    when (authState.status) {
-        AuthGateStatus.LOADING -> {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.background),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(56.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(MaterialTheme.colorScheme.primary),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = PontoIcons.Clock,
-                            contentDescription = null,
-                            modifier = Modifier.size(30.dp),
-                            tint = MaterialTheme.colorScheme.onPrimary
+    var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var isStartingDownload by remember { mutableStateOf(false) }
+    val promptRequested by AppUpdatePromptBus.requests.collectAsState()
+
+    fun runUpdateCheck(force: Boolean, onUpToDate: (() -> Unit)? = null) {
+        if (isCheckingUpdate) return
+        if (!force && !AppUpdateManager.shouldAutoCheckNow()) return
+        scope.launch {
+            isCheckingUpdate = true
+            AppUpdateManager.markAutoChecked()
+            val update = AppUpdateManager.checkForUpdate(context)
+            isCheckingUpdate = false
+            if (update != null) {
+                availableUpdate = update
+                showUpdateDialog = true
+                AppUpdateManager.notifyUpdateAvailable(context, update)
+            } else {
+                onUpToDate?.invoke()
+            }
+        }
+    }
+
+    fun startUpdateDownload(update: AppUpdateInfo) {
+        if (isStartingDownload) return
+        scope.launch {
+            isStartingDownload = true
+            val check = AppUpdateManager.verifyApkDownloadUrl(update.apkUrl)
+            isStartingDownload = false
+            check.onSuccess { resolvedUrl ->
+                showUpdateDialog = false
+                runCatching {
+                    AppUpdateManager.startDownloadToDownloads(context, update, resolvedUrl)
+                    Toast.makeText(
+                        context,
+                        "Baixando v${update.versionName} na pasta Downloads… O instalador abrirá automaticamente.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }.onFailure { err ->
+                    Toast.makeText(
+                        context,
+                        "Erro ao iniciar download: ${err.localizedMessage ?: "desconhecido"}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }.onFailure { err ->
+                Toast.makeText(
+                    context,
+                    err.localizedMessage ?: "Não foi possível acessar o arquivo da atualização.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        runUpdateCheck(force = true)
+    }
+
+    LaunchedEffect(promptRequested) {
+        if (promptRequested) {
+            AppUpdatePromptBus.consume()
+            if (availableUpdate != null) {
+                showUpdateDialog = true
+            } else {
+                runUpdateCheck(force = true)
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                AppUpdateManager.resumePendingInstallIfAllowed(context)
+                runUpdateCheck(force = false)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        when (authState.status) {
+            AuthGateStatus.LOADING -> {
+                SessionLoadingScreen(cachedProfile = authState.profile)
+            }
+
+            AuthGateStatus.UNAUTHENTICATED -> {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    availableUpdate?.let { update ->
+                        Box(modifier = Modifier.statusBarsPadding()) {
+                            AppUpdateAvailableBanner(
+                                update = update,
+                                onDownloadClick = { startUpdateDownload(update) },
+                                onDetailsClick = { showUpdateDialog = true }
+                            )
+                        }
+                    }
+                    Box(modifier = Modifier.weight(1f)) {
+                        AuthScreen(
+                            state = authState,
+                            onSignInEmail = authViewModel::signInWithEmail,
+                            onSignUpEmail = authViewModel::signUpWithEmail,
+                            onSignInGoogle = authViewModel::signInWithGoogle,
+                            onResetPassword = authViewModel::resetPassword,
+                            onResendConfirmation = authViewModel::resendConfirmation,
+                            onVerifySignupCode = authViewModel::verifySignupCode,
+                            onVerifyRecoveryCode = authViewModel::verifyRecoveryCode,
+                            onClearFeedback = authViewModel::clearFeedback
                         )
                     }
-                    CircularProgressIndicator(strokeWidth = 3.dp)
-                    Text(
-                        text = "Verificando sessão…",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
             }
-        }
 
-        AuthGateStatus.UNAUTHENTICATED -> {
-            AuthScreen(
-                state = authState,
-                onSignInEmail = authViewModel::signInWithEmail,
-                onSignUpEmail = authViewModel::signUpWithEmail,
-                onSignInGoogle = authViewModel::signInWithGoogle,
-                onResetPassword = authViewModel::resetPassword,
-                onResendConfirmation = authViewModel::resendConfirmation,
-                onVerifySignupCode = authViewModel::verifySignupCode,
-                onVerifyRecoveryCode = authViewModel::verifyRecoveryCode,
-                onClearFeedback = authViewModel::clearFeedback
-            )
-        }
+            AuthGateStatus.AUTHENTICATED -> {
+                LaunchedEffect(authState.profile.id) {
+                    pontoViewModel.bindUser(authState.profile.id)
+                }
 
-        AuthGateStatus.AUTHENTICATED -> {
-            LaunchedEffect(authState.profile.id) {
-                pontoViewModel.bindUser(authState.profile.id)
+                MainAppShell(
+                    authState = authState,
+                    authViewModel = authViewModel,
+                    pontoViewModel = pontoViewModel,
+                    availableUpdate = availableUpdate,
+                    isCheckingUpdate = isCheckingUpdate,
+                    onCheckForUpdates = { onUpToDate ->
+                        runUpdateCheck(force = true, onUpToDate = onUpToDate)
+                    },
+                    onOpenUpdateDialog = { showUpdateDialog = true },
+                    onStartUpdateDownload = { update -> startUpdateDownload(update) }
+                )
             }
+        }
 
-            MainAppShell(
-                authState = authState,
-                authViewModel = authViewModel,
-                pontoViewModel = pontoViewModel
-            )
+        if (showUpdateDialog) {
+            val update = availableUpdate
+            if (update != null) {
+                AlertDialog(
+                    onDismissRequest = { showUpdateDialog = false },
+                    shape = RoundedCornerShape(PontoDimens.RadiusXl),
+                    icon = {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = PontoIcons.Download,
+                                contentDescription = null,
+                                modifier = Modifier.size(22.dp),
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    },
+                    title = { Text("Nova versão v${update.versionName}") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "Há uma nova versão do ControlePontoHC disponível para download na pasta Downloads.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            if (update.releaseNotes.isNotBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(PontoDimens.RadiusMd),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                ) {
+                                    Text(
+                                        text = update.releaseNotes,
+                                        modifier = Modifier.padding(10.dp),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "Ao terminar o download, o instalador abrirá automaticamente (autorize \"Instalar apps desconhecidos\" se o Android pedir).",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = { startUpdateDownload(update) },
+                            enabled = !isStartingDownload,
+                            shape = RoundedCornerShape(PontoDimens.RadiusSm)
+                        ) {
+                            Text(if (isStartingDownload) "Verificando…" else "Baixar e instalar")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showUpdateDialog = false }) {
+                            Text("Depois")
+                        }
+                    }
+                )
+            }
         }
     }
 }
@@ -176,13 +332,41 @@ fun ControlePontoApp(
 private fun MainAppShell(
     authState: AuthUiState,
     authViewModel: AuthViewModel,
-    pontoViewModel: PontoViewModel
+    pontoViewModel: PontoViewModel,
+    availableUpdate: AppUpdateInfo?,
+    isCheckingUpdate: Boolean,
+    onCheckForUpdates: (onUpToDate: () -> Unit) -> Unit,
+    onOpenUpdateDialog: () -> Unit,
+    onStartUpdateDownload: (AppUpdateInfo) -> Unit
 ) {
     val pontoState by pontoViewModel.uiState.collectAsState()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            PontoReminderScheduler.scheduleAll(
+                context,
+                authState.profile.id.ifBlank { null },
+                pontoState.defaults,
+                pontoState.vacations.periods
+            )
+        }
+    }
+
+    LaunchedEffect(authState.profile.id) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+            !PontoReminderScheduler.wasNotificationPermissionPrompted(context)
+        ) {
+            PontoReminderScheduler.markNotificationPermissionPrompted(context)
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 
     DisposableEffect(lifecycleOwner, authState.profile.id) {
         val observer = LifecycleEventObserver { _, event ->
@@ -198,11 +382,11 @@ private fun MainAppShell(
     var showExportMenu by remember { mutableStateOf(false) }
     var showFabSheet by remember { mutableStateOf(false) }
 
-    val openTurnstileCsvLauncher = rememberLauncherForActivityResult(
+    val openSpreadsheetLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            pontoViewModel.loadTurnstileCsv(uri, authState.profile.cpf)
+            pontoViewModel.loadSpreadsheetFile(uri, authState.profile.cpf)
         }
     }
 
@@ -424,6 +608,14 @@ private fun MainAppShell(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
+            availableUpdate?.let { update ->
+                AppUpdateAvailableBanner(
+                    update = update,
+                    onDownloadClick = { onStartUpdateDownload(update) },
+                    onDetailsClick = onOpenUpdateDialog
+                )
+            }
+
             if (pontoState.hasPendingSync) {
                 PendingSyncHighlightBanner(
                     isOnline = pontoState.isOnline,
@@ -452,7 +644,11 @@ private fun MainAppShell(
 
                     AppTab.HORAS_EXTRAS -> HorasExtrasTabContent(
                         state = pontoState,
-                        onSelectYear = pontoViewModel::selectOvertimeYear
+                        onSelectYear = pontoViewModel::selectOvertimeYear,
+                        onOpenMonth = { ym ->
+                            pontoViewModel.selectMonth(ym)
+                            currentTab = AppTab.PONTO
+                        }
                     )
 
                     AppTab.FERIAS -> FeriasTabContent(
@@ -485,6 +681,24 @@ private fun MainAppShell(
                         onRemoveHoliday = pontoViewModel::removeAutoHoliday,
                         onRestoreHoliday = pontoViewModel::restoreAutoHoliday,
                         onMoveHoliday = pontoViewModel::moveHoliday,
+                        onToggleReminders = { enabled ->
+                            if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                            ) {
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                            pontoViewModel.setRemindersEnabled(enabled)
+                        },
+                        isCheckingUpdate = isCheckingUpdate,
+                        onCheckForUpdates = {
+                            onCheckForUpdates {
+                                scope.launch {
+                                    snackbarHostState.showSnackbar(
+                                        "Você já está na versão mais recente (v${BuildConfig.VERSION_NAME})."
+                                    )
+                                }
+                            }
+                        },
                         onSignOut = authViewModel::signOut
                     )
                 }
@@ -522,11 +736,64 @@ private fun MainAppShell(
                         .clip(RoundedCornerShape(PontoDimens.RadiusLg))
                         .clickable {
                             showFabSheet = false
-                            openTurnstileCsvLauncher.launch(arrayOf("*/*"))
+                            openSpreadsheetLauncher.launch(arrayOf("*/*"))
                         },
                     shape = RoundedCornerShape(PontoDimens.RadiusLg),
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.primary),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = PontoIcons.FileSpreadsheet,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                                tint = MaterialTheme.colorScheme.onPrimary
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Importar planilha de horas (.xlsx)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Preenche o mês automaticamente (aceita qualquer nome de arquivo)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 64.dp)
+                        .clip(RoundedCornerShape(PontoDimens.RadiusLg))
+                        .clickable {
+                            showFabSheet = false
+                            openSpreadsheetLauncher.launch(arrayOf("*/*"))
+                        },
+                    shape = RoundedCornerShape(PontoDimens.RadiusLg),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, extended.cardBorder)
                 ) {
                     Row(
                         modifier = Modifier
@@ -567,61 +834,16 @@ private fun MainAppShell(
                         }
                     }
                 }
-
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 56.dp)
-                        .clip(RoundedCornerShape(PontoDimens.RadiusLg))
-                        .clickable {
-                            showFabSheet = false
-                            pontoViewModel.punchNow()
-                        },
-                    shape = RoundedCornerShape(PontoDimens.RadiusLg),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                    border = BorderStroke(1.dp, extended.cardBorder)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(MaterialTheme.colorScheme.surface),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = PontoIcons.Clock,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                text = "Bater ponto agora",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "Registra o próximo horário livre do dia de hoje",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
             }
         }
+    }
+
+    pontoState.xlsxImportPreview?.let { preview ->
+        XlsxImportPreviewDialog(
+            preview = preview,
+            onDismiss = pontoViewModel::dismissXlsxImport,
+            onConfirm = pontoViewModel::confirmXlsxImport
+        )
     }
 
     pontoState.turnstileImportPreview?.let { preview ->
@@ -733,6 +955,222 @@ private fun MainAppShell(
             }
         )
     }
+}
+
+@Composable
+private fun AppUpdateAvailableBanner(
+    update: AppUpdateInfo,
+    onDownloadClick: () -> Unit,
+    onDetailsClick: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = PontoDimens.SpaceLg, vertical = PontoDimens.SpaceXs)
+            .clip(RoundedCornerShape(PontoDimens.RadiusLg))
+            .clickable(onClick = onDetailsClick),
+        shape = RoundedCornerShape(PontoDimens.RadiusLg),
+        color = MaterialTheme.colorScheme.primaryContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = PontoIcons.Download,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+                tint = MaterialTheme.colorScheme.onPrimaryContainer
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "Atualização v${update.versionName} disponível",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+                Text(
+                    text = "Toque para baixar na pasta Downloads e instalar",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            FilledTonalButton(
+                onClick = onDownloadClick,
+                modifier = Modifier.defaultMinSize(minHeight = 40.dp),
+                shape = RoundedCornerShape(PontoDimens.RadiusSm),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = "Atualizar",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun XlsxImportPreviewDialog(
+    preview: XlsxImportPreview,
+    onDismiss: () -> Unit,
+    onConfirm: (overwriteExisting: Boolean) -> Unit
+) {
+    val extended = PontoTheme.colors
+    var overwriteExisting by remember { mutableStateOf(true) }
+
+    val monthsSummaryText = remember(preview) {
+        preview.months.joinToString(", ") { "%02d/%04d".format(it.month, it.year) }
+    }
+    val sampleDays = remember(preview) {
+        preview.months.flatMap { m -> m.days.map { d -> Triple(m.month, m.year, d) } }.take(6)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(PontoDimens.RadiusXl),
+        icon = {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = PontoIcons.FileSpreadsheet,
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp),
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            }
+        },
+        title = { Text("Importar planilha de horas (.xlsx)") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = preview.fileName,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(PontoDimens.RadiusMd),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    border = BorderStroke(1.dp, extended.cardBorder)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "${preview.totalDaysCount} dia(s) · ${preview.months.size} mês(es)",
+                            style = MaterialTheme.typography.labelMedium.tabular(),
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "Meses: $monthsSummaryText",
+                            style = MaterialTheme.typography.bodySmall.tabular(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "${preview.workedDaysCount} dia(s) com batida · ${preview.excusedOrHolidayCount} abono/feriado",
+                            style = MaterialTheme.typography.labelSmall.tabular(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    sampleDays.forEach { (month, _, day) ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "%02d/%02d".format(day.day, month),
+                                style = MaterialTheme.typography.bodySmall.tabular(),
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (day.entrada != null || day.saida != null) {
+                                    "${day.entrada ?: "--:--"} → ${day.saida ?: "--:--"}"
+                                } else {
+                                    day.observacao.ifBlank { day.type.label }
+                                },
+                                style = MaterialTheme.typography.bodySmall.tabular(),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    if (preview.totalDaysCount > 6) {
+                        Text(
+                            text = "+ ${preview.totalDaysCount - 6} dia(s) adicionais",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(RoundedCornerShape(PontoDimens.RadiusSm))
+                        .clickable { overwriteExisting = !overwriteExisting }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Checkbox(
+                        checked = overwriteExisting,
+                        onCheckedChange = { overwriteExisting = it }
+                    )
+                    Text(
+                        text = "Sobrescrever dias já preenchidos",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(overwriteExisting) },
+                shape = RoundedCornerShape(PontoDimens.RadiusSm)
+            ) {
+                Text("Importar ${preview.totalDaysCount} dias")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancelar")
+            }
+        }
+    )
 }
 
 @Composable

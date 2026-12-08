@@ -29,18 +29,22 @@ import { pontoRepo } from '../lib/pontoRepository'
 import { supabase } from '../lib/supabase'
 import {
   computeMonthSummary,
+  computeOvertimeCycleSummary,
   computeYearSummary,
   daysInMonth,
   dayOfWeekUtc,
   effectiveAutoHoliday,
   exceedsDailyLimit,
   formatTimeClock,
+  overtimeCycleForDate,
+  overtimeCyclesForYear,
   pad2,
   parseTimeMinutes,
   toIsoDate
 } from '../lib/timeUtils'
 import { parseTurnstileCsv, type TurnstileImportPreview } from '../lib/turnstileCsv'
 import { exportXlsxFromTemplate } from '../lib/xlsxExporter'
+import { isZipBytes, parseHoursXlsx, type XlsxImportPreview } from '../lib/xlsxImporter'
 import { FeriasPage } from './FeriasPage'
 import { HorasExtrasPage } from './HorasExtrasPage'
 import { PerfilPage } from './PerfilPage'
@@ -79,6 +83,14 @@ export function AppShell({
   const [yearMonths, setYearMonths] = useState<Map<number, MonthRecord>>(() =>
     pontoRepo.loadYearLocal(initialProfile.id, now.getFullYear())
   )
+  const [monthsByYear, setMonthsByYear] = useState<Map<number, Map<number, MonthRecord>>>(() => {
+    const yNow = now.getFullYear()
+    const map = new Map<number, Map<number, MonthRecord>>()
+    for (const y of [yNow - 1, yNow, yNow + 1]) {
+      map.set(y, pontoRepo.loadYearLocal(initialProfile.id, y))
+    }
+    return map
+  })
   const [defaults, setDefaults] = useState<DefaultTimes>(() =>
     pontoRepo.loadDefaultsLocal(initialProfile.id)
   )
@@ -97,6 +109,8 @@ export function AppShell({
   const [csvPreview, setCsvPreview] = useState<TurnstileImportPreview | null>(null)
   const [includeDefaultLunch, setIncludeDefaultLunch] = useState(true)
   const [overwriteExisting, setOverwriteExisting] = useState(true)
+  const [xlsxPreview, setXlsxPreview] = useState<XlsxImportPreview | null>(null)
+  const [xlsxOverwriteExisting, setXlsxOverwriteExisting] = useState(true)
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const inFlightGenerations = useRef<Map<string, number>>(new Map())
@@ -117,6 +131,13 @@ export function AppShell({
     (uid: string, sYear = selectedYear, sMonth = selectedMonth, oYear = overtimeYear) => {
       setMonthRecord(pontoRepo.loadMonthLocal(uid, sYear, sMonth))
       setYearMonths(pontoRepo.loadYearLocal(uid, oYear))
+      const tYear = new Date().getFullYear()
+      const yearsNeeded = Array.from(new Set([tYear - 1, tYear, tYear + 1, sYear, oYear, oYear + 1]))
+      const byYear = new Map<number, Map<number, MonthRecord>>()
+      for (const y of yearsNeeded) {
+        byYear.set(y, pontoRepo.loadYearLocal(uid, y))
+      }
+      setMonthsByYear(byYear)
       setDefaults(pontoRepo.loadDefaultsLocal(uid))
       setVacations(pontoRepo.loadVacationsLocal(uid))
       const q = pontoRepo.loadPendingQueue(uid)
@@ -152,7 +173,20 @@ export function AppShell({
 
     async function syncYears() {
       if (!navigator.onLine) return
-      const years = Array.from(new Set([selectedYear, overtimeYear]))
+      const curNow = new Date()
+      const curYear = curNow.getFullYear()
+      const curMonth = curNow.getMonth() + 1
+      const adjacentCycleYear =
+        curMonth === 1 ? curYear - 1 : curMonth >= 10 ? curYear + 1 : null
+      const years = Array.from(
+        new Set([
+          selectedYear,
+          overtimeYear,
+          overtimeYear + 1,
+          curYear,
+          ...(adjacentCycleYear != null ? [adjacentCycleYear] : [])
+        ])
+      )
       for (const y of years) {
         const st = await pontoRepo.pullFromCloud(uid, y)
         if (st === 'SUCCESS') syncedYearsRef.current.add(y)
@@ -572,15 +606,71 @@ export function AppShell({
     if (!file) return
     try {
       const buf = new Uint8Array(await file.arrayBuffer())
-      const preview = parseTurnstileCsv(buf, file.name, profile.cpf)
-      setIncludeDefaultLunch(true)
-      setOverwriteExisting(true)
-      setCsvPreview(preview)
+      if (isZipBytes(buf) || file.name.toLowerCase().endsWith('.xlsx')) {
+        const preview = parseHoursXlsx(buf, file.name, selectedYear, selectedMonth)
+        setXlsxOverwriteExisting(true)
+        setXlsxPreview(preview)
+      } else {
+        const preview = parseTurnstileCsv(buf, file.name, profile.cpf)
+        setIncludeDefaultLunch(true)
+        setOverwriteExisting(true)
+        setCsvPreview(preview)
+      }
     } catch (err) {
       showToast(
-        `Não foi possível ler a planilha da catraca: ${err instanceof Error ? err.message : 'formato inválido'}`
+        `Não foi possível ler a planilha: ${err instanceof Error ? err.message : 'formato inválido'}`
       )
     }
+  }
+
+  function handleConfirmXlsxImport() {
+    if (!xlsxPreview) return
+    const preview = xlsxPreview
+    setXlsxPreview(null)
+
+    let importedCount = 0
+    let targetYear = selectedYear
+    let targetMonth = selectedMonth
+
+    for (const impMonth of preview.months) {
+      if (impMonth.days.length === 0) continue
+      const base =
+        impMonth.year === selectedYear && impMonth.month === selectedMonth
+          ? monthRecord
+          : pontoRepo.loadMonthLocal(profile.id, impMonth.year, impMonth.month)
+
+      let updated = base
+      for (const impDay of impMonth.days) {
+        const existing = updated.days.find((d) => d.day === impDay.day)
+        const hasExisting =
+          existing != null &&
+          (Boolean(existing.entrada) || Boolean(existing.saida) || existing.type !== 'NORMAL')
+        if (hasExisting && !xlsxOverwriteExisting) continue
+
+        updated = applyNormalizedDay(updated, {
+          day: impDay.day,
+          entrada: impDay.entrada,
+          almocoInicio: impDay.almocoInicio,
+          almocoFim: impDay.almocoFim,
+          saida: impDay.saida,
+          observacao: impDay.observacao,
+          type: impDay.type,
+          ignoreAutoHoliday: existing?.ignoreAutoHoliday
+        })
+        importedCount++
+      }
+
+      saveAndTrySyncMonth(updated)
+      targetYear = impMonth.year
+      targetMonth = impMonth.month
+    }
+
+    setSelectedYear(targetYear)
+    setSelectedMonth(targetMonth)
+    refreshFromLocal(profile.id, targetYear, targetMonth, overtimeYear)
+    showToast(
+      `Planilha importada: ${importedCount} dia(s) em ${preview.months.length} mês(es).`
+    )
   }
 
   function handleConfirmTurnstileImport() {
@@ -724,6 +814,14 @@ export function AppShell({
     onSignedOut()
   }
 
+  const lookupMonthRecord = useCallback(
+    (y: number, m: number): MonthRecord | undefined => {
+      if (y === selectedYear && m === selectedMonth) return monthRecord
+      return monthsByYear.get(y)?.get(m)
+    },
+    [monthsByYear, monthRecord, selectedYear, selectedMonth]
+  )
+
   const monthSummary = useMemo(
     () => computeMonthSummary(monthRecord, defaults, vacations.periods),
     [monthRecord, defaults, vacations.periods]
@@ -732,6 +830,20 @@ export function AppShell({
     () => computeYearSummary(overtimeYear, yearMonths, defaults, vacations.periods),
     [overtimeYear, yearMonths, defaults, vacations.periods]
   )
+  const todayIso = useMemo(() => {
+    const d = new Date()
+    return toIsoDate(d.getFullYear(), d.getMonth() + 1, d.getDate())
+  }, [selectedYear, selectedMonth, overtimeYear])
+  const currentCycle = useMemo(() => {
+    const d = new Date()
+    const def = overtimeCycleForDate(d.getFullYear(), d.getMonth() + 1)
+    return computeOvertimeCycleSummary(def, lookupMonthRecord, defaults, vacations.periods, todayIso)
+  }, [lookupMonthRecord, defaults, vacations.periods, todayIso])
+  const yearCycles = useMemo(() => {
+    return overtimeCyclesForYear(overtimeYear).map((def) =>
+      computeOvertimeCycleSummary(def, lookupMonthRecord, defaults, vacations.periods, todayIso)
+    )
+  }, [overtimeYear, lookupMonthRecord, defaults, vacations.periods, todayIso])
 
   const navItems: { id: AppTab; label: string; subtitle: string; icon: typeof Clock }[] = [
     { id: 'PONTO', label: 'Ponto', subtitle: 'Registro diário', icon: Clock },
@@ -744,11 +856,11 @@ export function AppShell({
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-[#1E293B] flex flex-col lg:flex-row">
-      {/* Hidden Turnstile CSV File Input */}
+      {/* Hidden Spreadsheet (.xlsx / .csv) File Input */}
       <input
         ref={fileInputRef}
         type="file"
-        accept=".csv,text/csv,application/octet-stream,*/*"
+        accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv,*/*"
         onChange={handleFileSelected}
         className="hidden"
       />
@@ -795,7 +907,7 @@ export function AppShell({
               className="w-full h-11 px-3.5 rounded-xl bg-[#EA580C] text-black font-bold text-xs hover:opacity-90 flex items-center justify-center gap-2 shadow-xs"
             >
               <Upload className="w-4 h-4" />
-              Importar catraca (.csv)
+              Importar planilha (.xlsx / .csv)
             </button>
             <button
               type="button"
@@ -921,6 +1033,7 @@ export function AppShell({
               defaults={defaults}
               vacations={vacations.periods}
               monthSummary={monthSummary}
+              currentCycle={currentCycle}
               onPreviousMonth={() => {
                 const m = selectedMonth === 1 ? 12 : selectedMonth - 1
                 const y = selectedMonth === 1 ? selectedYear - 1 : selectedYear
@@ -945,9 +1058,17 @@ export function AppShell({
           {tab === 'HORAS_EXTRAS' && (
             <HorasExtrasPage
               yearSummary={yearSummary}
+              currentCycle={currentCycle}
+              yearCycles={yearCycles}
               onSelectYear={(newY) => {
                 setOvertimeYear(newY)
                 setYearMonths(pontoRepo.loadYearLocal(profile.id, newY))
+                setMonthsByYear((prev) => {
+                  const next = new Map(prev)
+                  next.set(newY, pontoRepo.loadYearLocal(profile.id, newY))
+                  next.set(newY + 1, pontoRepo.loadYearLocal(profile.id, newY + 1))
+                  return next
+                })
               }}
               onOpenMonth={(y, m) => {
                 switchMonth(y, m)
@@ -1075,6 +1196,27 @@ export function AppShell({
               }}
               className="w-full p-4 rounded-2xl bg-blue-50/75 border border-blue-200 flex items-center gap-3 text-left hover:bg-blue-100/70"
             >
+              <div className="w-10 h-10 rounded-xl bg-[#2563EB] text-white flex items-center justify-center shrink-0">
+                <FileSpreadsheet className="w-5 h-5" />
+              </div>
+              <div>
+                <p className="text-sm font-bold text-[#1E293B]">
+                  Importar planilha de horas (.xlsx)
+                </p>
+                <p className="text-xs text-[#475569]">
+                  Preenche o mês automaticamente (aceita qualquer nome de arquivo)
+                </p>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowFabMenu(false)
+                fileInputRef.current?.click()
+              }}
+              className="w-full p-4 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0] flex items-center gap-3 text-left hover:bg-slate-100"
+            >
               <div className="w-10 h-10 rounded-xl bg-[#EA580C] text-black flex items-center justify-center shrink-0">
                 <Upload className="w-5 h-5" />
               </div>
@@ -1087,25 +1229,90 @@ export function AppShell({
                 </p>
               </div>
             </button>
+          </div>
+        </div>
+      )}
 
-            <button
-              type="button"
-              onClick={() => {
-                setShowFabMenu(false)
-                handlePunchNow()
-              }}
-              className="w-full p-3.5 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0] flex items-center gap-3 text-left hover:bg-slate-100"
-            >
-              <div className="w-10 h-10 rounded-xl bg-white border border-[#E2E8F0] text-[#2563EB] flex items-center justify-center shrink-0">
-                <Clock className="w-5 h-5" />
+      {/* Hours XLSX Import Preview Modal */}
+      {xlsxPreview && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full max-h-[90vh] overflow-y-auto p-6 border border-[#E2E8F0] shadow-xl space-y-4">
+            <div className="flex items-center gap-3">
+              <div className="w-11 h-11 rounded-xl bg-blue-50 text-[#2563EB] flex items-center justify-center shrink-0">
+                <FileSpreadsheet className="w-5 h-5" />
               </div>
-              <div>
-                <p className="text-sm font-bold text-[#1E293B]">Bater ponto agora</p>
-                <p className="text-xs text-[#475569]">
-                  Registra o próximo horário livre do dia de hoje
+              <div className="min-w-0">
+                <h3 className="text-base font-bold">Importar planilha de horas (.xlsx)</h3>
+                <p className="text-xs text-[#475569] truncate">{xlsxPreview.fileName}</p>
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] space-y-1 text-xs">
+              <p className="font-bold text-[#2563EB] tabular-nums">
+                {xlsxPreview.totalDaysCount} dia(s) · {xlsxPreview.months.length} mês(es)
+              </p>
+              <p className="text-[#475569] tabular-nums">
+                Meses:{' '}
+                {xlsxPreview.months.map((m) => `${pad2(m.month)}/${m.year}`).join(', ')}
+              </p>
+              <p className="text-[#475569] tabular-nums">
+                {xlsxPreview.workedDaysCount} dia(s) com batida · {xlsxPreview.excusedOrHolidayCount}{' '}
+                abono/feriado
+              </p>
+            </div>
+
+            <div className="space-y-1.5 text-xs">
+              {xlsxPreview.months
+                .flatMap((m) => m.days.map((d) => ({ month: m.month, year: m.year, d })))
+                .slice(0, 6)
+                .map(({ month, year, d }) => (
+                  <div
+                    key={`${year}-${month}-${d.day}`}
+                    className="flex justify-between gap-2 tabular-nums"
+                  >
+                    <span className="font-bold text-[#1E293B]">
+                      {pad2(d.day)}/{pad2(month)}
+                    </span>
+                    <span className="text-[#475569] truncate">
+                      {d.entrada || d.saida
+                        ? `${d.entrada || '--:--'} → ${d.saida || '--:--'}`
+                        : d.observacao || d.type}
+                    </span>
+                  </div>
+                ))}
+              {xlsxPreview.totalDaysCount > 6 && (
+                <p className="text-[#475569] pt-1">
+                  + {xlsxPreview.totalDaysCount - 6} dia(s) adicionais
                 </p>
-              </div>
-            </button>
+              )}
+            </div>
+
+            <label className="flex items-center gap-2.5 text-xs text-[#1E293B] cursor-pointer pt-1">
+              <input
+                type="checkbox"
+                checked={xlsxOverwriteExisting}
+                onChange={(e) => setXlsxOverwriteExisting(e.target.checked)}
+                className="w-4 h-4 accent-[#2563EB]"
+              />
+              <span>Sobrescrever dias já preenchidos</span>
+            </label>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setXlsxPreview(null)}
+                className="px-4 h-10 rounded-lg text-sm font-semibold text-[#475569] hover:bg-slate-100"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmXlsxImport}
+                className="px-4 h-10 rounded-lg bg-[#2563EB] text-white text-sm font-semibold hover:bg-blue-700"
+              >
+                Importar {xlsxPreview.totalDaysCount} dias
+              </button>
+            </div>
           </div>
         </div>
       )}

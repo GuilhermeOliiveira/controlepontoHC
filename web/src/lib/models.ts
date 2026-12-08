@@ -111,6 +111,42 @@ export interface YearOvertimeSummary {
   totalNegativeDeficitMinutes: number
 }
 
+export type OvertimeCycleStatus = 'CLOSED' | 'ACTIVE' | 'UPCOMING'
+
+export interface OvertimeCycleMonthRef {
+  year: number
+  month: number
+}
+
+export interface OvertimeCycleDefinition {
+  id: string
+  label: string
+  shortLabel: string
+  startDate: string // YYYY-MM-DD
+  endDate: string // YYYY-MM-DD
+  nextResetDate: string // YYYY-MM-DD
+  nextCycleLabel: string
+  months: OvertimeCycleMonthRef[]
+}
+
+export interface OvertimeCycleSummary {
+  cycle: OvertimeCycleDefinition
+  status: OvertimeCycleStatus
+  months: MonthBalanceSummary[]
+  totalWorkedMinutes: number
+  totalExpectedMinutes: number
+  totalBankBalanceMinutes: number
+  totalPositiveOvertimeMinutes: number
+  totalNegativeDeficitMinutes: number
+  totalCalendarDays: number
+  elapsedCalendarDays: number
+  daysRemaining: number
+  progressPercent: number
+  isClosingSoon: boolean
+  isClosingDay: boolean
+  isResetDay: boolean
+}
+
 export interface PendingSyncQueue {
   pendingMonths: string[]
   pendingVacations: boolean

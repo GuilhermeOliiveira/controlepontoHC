@@ -23,6 +23,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -32,6 +33,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
@@ -49,12 +51,14 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.meuprojeto.BuildConfig
 import com.example.meuprojeto.data.BrazilSpHolidays
 import com.example.meuprojeto.data.CpfUtils
 import com.example.meuprojeto.data.DayType
 import com.example.meuprojeto.data.DefaultTimes
 import com.example.meuprojeto.data.TimeUtils
 import com.example.meuprojeto.data.UserProfile
+import com.example.meuprojeto.notifications.PontoReminderScheduler
 import com.example.meuprojeto.ui.icons.PontoIcons
 import com.example.meuprojeto.ui.theme.PontoDimens
 import com.example.meuprojeto.ui.theme.PontoTheme
@@ -87,6 +91,9 @@ fun PerfilTabContent(
     onRemoveHoliday: (LocalDate) -> Unit,
     onRestoreHoliday: (LocalDate) -> Unit,
     onMoveHoliday: (fromDate: LocalDate, toDate: LocalDate, holidayName: String) -> Unit,
+    onToggleReminders: (Boolean) -> Unit = {},
+    isCheckingUpdate: Boolean = false,
+    onCheckForUpdates: () -> Unit = {},
     onSignOut: () -> Unit
 ) {
     val extended = PontoTheme.colors
@@ -353,6 +360,103 @@ fun PerfilTabContent(
                             Icon(PontoIcons.Calendar, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Ver feriados")
+                        }
+                    }
+                }
+            }
+        }
+
+        // Notifications & App Updates Card
+        item(key = "notifications_and_updates") {
+            val entradaRem = remember(pontoState.defaults.entrada) {
+                PontoReminderScheduler.computeReminderTime(pontoState.defaults.entrada)?.let {
+                    "%02d:%02d".format(it.hour, it.minute)
+                } ?: pontoState.defaults.entrada
+            }
+            val saidaRem = remember(pontoState.defaults.saida) {
+                PontoReminderScheduler.computeReminderTime(pontoState.defaults.saida)?.let {
+                    "%02d:%02d".format(it.hour, it.minute)
+                } ?: pontoState.defaults.saida
+            }
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(PontoDimens.RadiusLg),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, extended.cardBorder)
+            ) {
+                Column(
+                    modifier = Modifier.padding(PontoDimens.SpaceLg),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Notificações e atualizações",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Lembrete de ponto (5 min antes)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Notifica às $entradaRem (entrada) e $saidaRem (saída) em dias úteis",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = pontoState.remindersEnabled,
+                            onCheckedChange = onToggleReminders
+                        )
+                    }
+
+                    HorizontalDivider(color = extended.cardBorder)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column {
+                            Text(
+                                text = "Versão instalada",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
+                                style = MaterialTheme.typography.titleSmall.tabular(),
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onCheckForUpdates,
+                            enabled = !isCheckingUpdate,
+                            shape = RoundedCornerShape(PontoDimens.RadiusMd)
+                        ) {
+                            if (isCheckingUpdate) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Verificando…")
+                            } else {
+                                Icon(PontoIcons.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Verificar atualização")
+                            }
                         }
                     }
                 }

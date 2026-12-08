@@ -36,17 +36,35 @@ class AuthRepository(
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val callbackUrl = SupabaseClientProvider.CALLBACK_URL
 
+    companion object {
+        private const val KEY_HAS_ACTIVE_SESSION = "has_active_session"
+    }
+
     @Volatile
     private var profilesTableUnavailable: Boolean = false
 
     val sessionStatus: StateFlow<SessionStatus>
         get() = supabase.auth.sessionStatus
 
+    fun hasSavedSessionHint(): Boolean =
+        prefs.getBoolean(KEY_HAS_ACTIVE_SESSION, false) || readCachedProfile()?.id?.isNotBlank() == true
+
+    fun getCachedProfile(): UserProfile? = readCachedProfile()
+
+    fun markActiveSession() {
+        prefs.edit().putBoolean(KEY_HAS_ACTIVE_SESSION, true).apply()
+    }
+
+    fun clearActiveSession() {
+        prefs.edit().remove(KEY_HAS_ACTIVE_SESSION).apply()
+    }
+
     suspend fun signInWithEmail(email: String, password: String): UserProfile = withContext(Dispatchers.IO) {
         supabase.auth.signInWith(Email) {
             this.email = email.trim()
             this.password = password
         }
+        markActiveSession()
         loadCurrentProfile()
     }
 
@@ -81,6 +99,7 @@ class AuthRepository(
             )
             upsertProfileToCloud(profile, DefaultTimes(), 30)
             saveCachedProfile(profile)
+            markActiveSession()
             SignUpOutcome.Authenticated(profile)
         } else {
             SignUpOutcome.ConfirmationRequired(cleanEmail)
@@ -119,6 +138,7 @@ class AuthRepository(
             email = email.trim(),
             token = token.trim()
         )
+        markActiveSession()
         loadCurrentProfile()
     }
 
@@ -138,7 +158,7 @@ class AuthRepository(
     }
 
     suspend fun signInWithGoogle() = withContext(Dispatchers.IO) {
-        supabase.auth.signInWith(Google)
+        supabase.auth.signInWith(Google, redirectUrl = callbackUrl)
     }
 
     suspend fun loadCurrentProfile(forceCloudRetry: Boolean = false): UserProfile = withContext(Dispatchers.IO) {
@@ -188,6 +208,7 @@ class AuthRepository(
         }
 
         saveCachedProfile(profile)
+        markActiveSession()
         profile
     }
 
@@ -218,6 +239,7 @@ class AuthRepository(
 
     suspend fun signOut() = withContext(Dispatchers.IO) {
         profilesTableUnavailable = false
+        clearActiveSession()
         runCatching { supabase.auth.signOut() }
         runCatching { if (cacheFile.exists()) cacheFile.delete() }
     }

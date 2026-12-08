@@ -128,6 +128,7 @@ fun PontoTabContent(
         item(key = "monthly_balance") {
             MonthlyBalanceSummaryCard(
                 summary = state.monthSummary,
+                currentCycle = state.currentOvertimeCycle,
                 onFillWeekdays = { showFillWeekdaysConfirm = true }
             )
         }

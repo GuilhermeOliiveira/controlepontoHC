@@ -5,6 +5,7 @@ import com.example.meuprojeto.data.DayRecord
 import com.example.meuprojeto.data.DayType
 import com.example.meuprojeto.data.DefaultTimes
 import com.example.meuprojeto.data.MonthRecord
+import com.example.meuprojeto.data.OvertimeCycleStatus
 import com.example.meuprojeto.data.TimeUtils
 import com.example.meuprojeto.data.VacationPeriod
 import org.junit.Assert.assertEquals
@@ -13,6 +14,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Duration
+import java.time.LocalDate
 import java.time.YearMonth
 
 class TimeUtilsTest {
@@ -153,5 +155,69 @@ class TimeUtilsTest {
             assertEquals(dayType.name, encoded)
             assertEquals(dayType to false, CloudDayTypeCodec.decode(encoded))
         }
+    }
+
+    @Test
+    fun quadrimestralOvertimeCyclesHandleBoundariesAndYearRollover() {
+        val janCycle = TimeUtils.overtimeCycleForDate(LocalDate.of(2026, 1, 31))
+        assertEquals("2025-10", janCycle.id)
+        assertEquals(LocalDate.of(2025, 10, 1), janCycle.startDate)
+        assertEquals(LocalDate.of(2026, 1, 31), janCycle.endDate)
+        assertEquals(LocalDate.of(2026, 2, 1), janCycle.nextResetDate)
+
+        val febCycle = TimeUtils.overtimeCycleForDate(LocalDate.of(2026, 2, 1))
+        assertEquals("2026-02", febCycle.id)
+        assertEquals(LocalDate.of(2026, 5, 31), febCycle.endDate)
+        assertEquals(LocalDate.of(2026, 6, 1), febCycle.nextResetDate)
+
+        assertEquals("2026-02", TimeUtils.overtimeCycleForDate(LocalDate.of(2026, 5, 31)).id)
+        val junCycle = TimeUtils.overtimeCycleForDate(LocalDate.of(2026, 6, 1))
+        assertEquals("2026-06", junCycle.id)
+        assertEquals(LocalDate.of(2026, 9, 30), junCycle.endDate)
+        assertEquals(LocalDate.of(2026, 10, 1), junCycle.nextResetDate)
+
+        assertEquals("2026-06", TimeUtils.overtimeCycleForDate(LocalDate.of(2026, 9, 30)).id)
+        val octCycle = TimeUtils.overtimeCycleForDate(LocalDate.of(2026, 10, 1))
+        assertEquals("2026-10", octCycle.id)
+        assertEquals(LocalDate.of(2027, 1, 31), octCycle.endDate)
+        assertEquals(LocalDate.of(2027, 2, 1), octCycle.nextResetDate)
+
+        assertEquals(listOf("2026-02", "2026-06", "2026-10"), TimeUtils.overtimeCyclesForYear(2026).map { it.id })
+
+        val oct = MonthRecord(2026, 10, listOf(DayRecord(1, "08:00", "11:00", "12:00", "18:30"))) // +1:30
+        val jan = MonthRecord(2027, 1, listOf(DayRecord(4, "08:00", "11:00", "12:00", "17:30")))  // +0:30
+        val lookup: (YearMonth) -> MonthRecord? = { ym ->
+            when {
+                ym.year == 2026 && ym.monthValue == 10 -> oct
+                ym.year == 2027 && ym.monthValue == 1 -> jan
+                else -> null
+            }
+        }
+
+        val active = TimeUtils.computeOvertimeCycleSummary(
+            octCycle, lookup, DefaultTimes(), emptyList(), LocalDate.of(2027, 1, 20)
+        )
+        assertEquals(OvertimeCycleStatus.ACTIVE, active.status)
+        assertEquals(Duration.ofMinutes(120), active.totalBankBalance)
+        assertEquals(11, active.daysRemaining)
+        assertTrue(active.isClosingSoon)
+        assertFalse(active.isClosingDay)
+
+        val closingDay = TimeUtils.computeOvertimeCycleSummary(
+            octCycle, lookup, DefaultTimes(), emptyList(), LocalDate.of(2027, 1, 31)
+        )
+        assertEquals(0, closingDay.daysRemaining)
+        assertTrue(closingDay.isClosingDay)
+
+        val resetDay = TimeUtils.computeOvertimeCycleSummary(
+            octCycle, lookup, DefaultTimes(), emptyList(), LocalDate.of(2026, 10, 1)
+        )
+        assertTrue(resetDay.isResetDay)
+
+        val closed = TimeUtils.computeOvertimeCycleSummary(
+            octCycle, lookup, DefaultTimes(), emptyList(), LocalDate.of(2027, 2, 1)
+        )
+        assertEquals(OvertimeCycleStatus.CLOSED, closed.status)
+        assertEquals(0, closed.daysRemaining)
     }
 }

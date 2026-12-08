@@ -11,6 +11,8 @@ import com.example.meuprojeto.data.DefaultTimes
 import com.example.meuprojeto.data.SignUpOutcome
 import com.example.meuprojeto.data.UserProfile
 import io.github.jan.supabase.auth.status.SessionStatus
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -40,8 +42,20 @@ data class AuthUiState(
 class AuthViewModel(application: Application) : AndroidViewModel(application) {
     private val authRepository = AuthRepository(application)
 
-    private val _uiState = MutableStateFlow(AuthUiState())
+    private val _uiState = MutableStateFlow(
+        if (authRepository.hasSavedSessionHint()) {
+            AuthUiState(
+                status = AuthGateStatus.LOADING,
+                profile = authRepository.getCachedProfile() ?: UserProfile()
+            )
+        } else {
+            AuthUiState(status = AuthGateStatus.UNAUTHENTICATED)
+        }
+    )
     val uiState: StateFlow<AuthUiState> = _uiState.asStateFlow()
+
+    private var awaitingOAuthCallback: Boolean = false
+    private var oauthTimeoutJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -49,6 +63,8 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                 when (event) {
                     is DeepLinkEvent.Error -> {
                         AuthDeepLinkBus.consume()
+                        awaitingOAuthCallback = false
+                        oauthTimeoutJob?.cancel()
                         val msg = if (event.code.contains("otp_expired", ignoreCase = true) ||
                             event.code.contains("access_denied", ignoreCase = true)
                         ) {
@@ -57,6 +73,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                             event.description.ifBlank { "Erro ao validar o link de autenticação." }
                         }
                         _uiState.value = _uiState.value.copy(
+                            status = AuthGateStatus.UNAUTHENTICATED,
                             isSubmitting = false,
                             errorMessage = msg
                         )
@@ -73,6 +90,23 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     DeepLinkEvent.SessionCallback -> {
                         AuthDeepLinkBus.consume()
+                        awaitingOAuthCallback = true
+                        oauthTimeoutJob?.cancel()
+                        _uiState.value = _uiState.value.copy(
+                            status = AuthGateStatus.LOADING,
+                            errorMessage = null
+                        )
+                        oauthTimeoutJob = viewModelScope.launch {
+                            delay(6_000L)
+                            if (awaitingOAuthCallback && _uiState.value.status != AuthGateStatus.AUTHENTICATED) {
+                                awaitingOAuthCallback = false
+                                _uiState.value = _uiState.value.copy(
+                                    status = AuthGateStatus.UNAUTHENTICATED,
+                                    isSubmitting = false,
+                                    errorMessage = "Não foi possível concluir o login com Google. Tente novamente."
+                                )
+                            }
+                        }
                     }
                     DeepLinkEvent.None, null -> Unit
                 }
@@ -83,6 +117,9 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
             authRepository.sessionStatus.collect { sessionStatus ->
                 when (sessionStatus) {
                     is SessionStatus.Authenticated -> {
+                        awaitingOAuthCallback = false
+                        oauthTimeoutJob?.cancel()
+                        authRepository.markActiveSession()
                         val profile = authRepository.loadCurrentProfile()
                         val shouldReset = _uiState.value.requiresPasswordReset ||
                             authRepository.consumePendingPasswordRecovery()
@@ -96,14 +133,28 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                     is SessionStatus.NotAuthenticated -> {
-                        _uiState.value = _uiState.value.copy(
-                            status = AuthGateStatus.UNAUTHENTICATED,
-                            profile = UserProfile(),
-                            isSubmitting = false
-                        )
+                        if (sessionStatus.isSignOut) {
+                            awaitingOAuthCallback = false
+                            oauthTimeoutJob?.cancel()
+                            authRepository.clearActiveSession()
+                            _uiState.value = _uiState.value.copy(
+                                status = AuthGateStatus.UNAUTHENTICATED,
+                                profile = UserProfile(),
+                                isSubmitting = false
+                            )
+                        } else if (!awaitingOAuthCallback) {
+                            authRepository.clearActiveSession()
+                            _uiState.value = _uiState.value.copy(
+                                status = AuthGateStatus.UNAUTHENTICATED,
+                                profile = UserProfile(),
+                                isSubmitting = false
+                            )
+                        }
                     }
                     is SessionStatus.Initializing -> {
-                        _uiState.value = _uiState.value.copy(status = AuthGateStatus.LOADING)
+                        if (authRepository.hasSavedSessionHint() || awaitingOAuthCallback) {
+                            _uiState.value = _uiState.value.copy(status = AuthGateStatus.LOADING)
+                        }
                     }
                     else -> {
                         _uiState.value = _uiState.value.copy(isSubmitting = false)
@@ -162,7 +213,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
 
         val validationError = when {
             cleanName.length < 3 || !cleanName.contains(" ") -> "Informe seu nome completo."
-            !CpfUtils.isValid(cpf) -> "CPF inválido. Verifique os 11 dígitos."
+            cpf.isNotBlank() && !CpfUtils.isValid(cpf) -> "CPF inválido. Informe os 11 dígitos ou deixe em branco."
             cleanEmail.isBlank() || !cleanEmail.contains("@") -> "Informe um e-mail válido."
             password.length < 6 -> "A senha deve ter no mínimo 6 caracteres."
             password != confirmPassword -> "As senhas não coincidem."

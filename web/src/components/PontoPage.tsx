@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import {
   Calendar,
   CalendarCheck,
+  CalendarClock,
   ChevronLeft,
   ChevronRight,
   Coffee,
@@ -19,6 +20,7 @@ import {
   type DefaultTimes,
   type MonthBalanceSummary,
   type MonthRecord,
+  type OvertimeCycleSummary,
   type VacationPeriod
 } from '../lib/models'
 import {
@@ -49,6 +51,7 @@ interface PontoPageProps {
   defaults: DefaultTimes
   vacations: VacationPeriod[]
   monthSummary: MonthBalanceSummary
+  currentCycle?: OvertimeCycleSummary
   onPreviousMonth: () => void
   onNextMonth: () => void
   onJumpCurrentMonth: () => void
@@ -65,6 +68,7 @@ export function PontoPage({
   defaults,
   vacations,
   monthSummary,
+  currentCycle,
   onPreviousMonth,
   onNextMonth,
   onJumpCurrentMonth,
@@ -397,6 +401,35 @@ export function PontoPage({
                 </span>
               )}
             </div>
+
+            {currentCycle && (
+              <div
+                className={`rounded-2xl px-3.5 py-2.5 border text-xs flex items-start gap-2.5 ${
+                  currentCycle.isClosingSoon
+                    ? 'bg-amber-50 border-amber-200 text-amber-900'
+                    : currentCycle.isResetDay
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      : 'bg-[#E9EFF8]/60 border-[#E2E8F0] text-[#475569]'
+                }`}
+              >
+                <CalendarClock className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                <div className="space-y-0.5">
+                  <p className="font-bold tabular-nums">
+                    Ciclo {currentCycle.cycle.shortLabel} · fecha em{' '}
+                    {currentCycle.cycle.endDate.split('-').reverse().join('/')} ·{' '}
+                    {currentCycle.isClosingDay
+                      ? 'Fecha hoje!'
+                      : currentCycle.isResetDay
+                        ? 'Novo ciclo iniciado hoje (banco zerado)'
+                        : `Faltam ${currentCycle.daysRemaining} dia(s)`}
+                  </p>
+                  <p className="text-[11px] opacity-90 tabular-nums">
+                    Saldo do ciclo: <strong>{formatSignedMinutes(currentCycle.totalBankBalanceMinutes)}</strong>{' '}
+                    · Zera e paga em {currentCycle.cycle.nextResetDate.split('-').reverse().join('/')}
+                  </p>
+                </div>
+              </div>
+            )}
           </div>
 
           <button

@@ -424,7 +424,7 @@ fun AuthScreen(
                                 cpfDigits = CpfUtils.digitsOnly(input)
                                 onClearFeedback()
                             },
-                            label = { Text("CPF") },
+                            label = { Text("CPF (Opcional)") },
                             placeholder = { Text("000.000.000-00") },
                             visualTransformation = cpfTransformation,
                             leadingIcon = {

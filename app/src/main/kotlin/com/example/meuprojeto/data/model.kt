@@ -192,6 +192,41 @@ data class YearOvertimeSummary(
     val totalNegativeDeficit: Duration
 )
 
+enum class OvertimeCycleStatus {
+    CLOSED,
+    ACTIVE,
+    UPCOMING
+}
+
+data class OvertimeCycleDefinition(
+    val id: String,
+    val label: String,
+    val shortLabel: String,
+    val startDate: LocalDate,
+    val endDate: LocalDate,
+    val nextResetDate: LocalDate,
+    val nextCycleLabel: String,
+    val months: List<YearMonth>
+)
+
+data class OvertimeCycleSummary(
+    val cycle: OvertimeCycleDefinition,
+    val status: OvertimeCycleStatus,
+    val months: List<MonthBalanceSummary>,
+    val totalWorked: Duration,
+    val totalExpected: Duration,
+    val totalBankBalance: Duration,
+    val totalPositiveOvertime: Duration,
+    val totalNegativeDeficit: Duration,
+    val totalCalendarDays: Int,
+    val elapsedCalendarDays: Int,
+    val daysRemaining: Int,
+    val progressFraction: Float,
+    val isClosingSoon: Boolean,
+    val isClosingDay: Boolean,
+    val isResetDay: Boolean
+)
+
 /**
  * Utilitários de cálculo de jornada (teto de 10h diárias), banco de horas, feriados e serial do Excel.
  */
@@ -275,6 +310,19 @@ object TimeUtils {
     fun effectiveAutoHoliday(record: DayRecord?, autoHoliday: Holiday?): Holiday? =
         if (record?.ignoreAutoHoliday == true) null else autoHoliday
 
+    private fun inferredTypeFromObservation(record: DayRecord?): DayType? {
+        if (record == null || record.type != DayType.NORMAL || record.ignoreAutoHoliday) return null
+        if (record.entrada != null || record.saida != null) return null
+        val obs = record.observacao.trim().lowercase()
+        if (obs.isEmpty()) return null
+        return when {
+            obs == "atestado" || obs.startsWith("atestado ") -> DayType.ATESTADO
+            obs == "feriado" || obs.startsWith("feriado ") -> DayType.FERIADO
+            obs == "folga" || obs.startsWith("folga ") -> DayType.FOLGA
+            else -> null
+        }
+    }
+
     fun effectiveDayType(
         record: DayRecord?,
         autoHoliday: Holiday?,
@@ -285,7 +333,7 @@ object TimeUtils {
             record != null && record.type != DayType.NORMAL -> record.type
             isVacationDay -> DayType.FERIAS
             activeAutoHoliday != null -> DayType.FERIADO
-            else -> DayType.NORMAL
+            else -> inferredTypeFromObservation(record) ?: DayType.NORMAL
         }
     }
 
@@ -415,5 +463,138 @@ object TimeUtils {
 
     fun excelSerial(ym: YearMonth): Double {
         return ChronoUnit.DAYS.between(excelEpoch, ym.atDay(1)).toDouble()
+    }
+
+    private fun buildFevMaiCycle(year: Int) = OvertimeCycleDefinition(
+        id = "$year-02",
+        label = "Fev–Mai/$year",
+        shortLabel = "Fev–Mai",
+        startDate = LocalDate.of(year, 2, 1),
+        endDate = LocalDate.of(year, 5, 31),
+        nextResetDate = LocalDate.of(year, 6, 1),
+        nextCycleLabel = "Jun–Set/$year",
+        months = listOf(
+            YearMonth.of(year, 2),
+            YearMonth.of(year, 3),
+            YearMonth.of(year, 4),
+            YearMonth.of(year, 5)
+        )
+    )
+
+    private fun buildJunSetCycle(year: Int) = OvertimeCycleDefinition(
+        id = "$year-06",
+        label = "Jun–Set/$year",
+        shortLabel = "Jun–Set",
+        startDate = LocalDate.of(year, 6, 1),
+        endDate = LocalDate.of(year, 9, 30),
+        nextResetDate = LocalDate.of(year, 10, 1),
+        nextCycleLabel = "Out/$year–Jan/${year + 1}",
+        months = listOf(
+            YearMonth.of(year, 6),
+            YearMonth.of(year, 7),
+            YearMonth.of(year, 8),
+            YearMonth.of(year, 9)
+        )
+    )
+
+    private fun buildOutJanCycle(startYear: Int): OvertimeCycleDefinition {
+        val endYear = startYear + 1
+        return OvertimeCycleDefinition(
+            id = "$startYear-10",
+            label = "Out/$startYear–Jan/$endYear",
+            shortLabel = "Out–Jan",
+            startDate = LocalDate.of(startYear, 10, 1),
+            endDate = LocalDate.of(endYear, 1, 31),
+            nextResetDate = LocalDate.of(endYear, 2, 1),
+            nextCycleLabel = "Fev–Mai/$endYear",
+            months = listOf(
+                YearMonth.of(startYear, 10),
+                YearMonth.of(startYear, 11),
+                YearMonth.of(startYear, 12),
+                YearMonth.of(endYear, 1)
+            )
+        )
+    }
+
+    fun overtimeCycleForDate(date: LocalDate): OvertimeCycleDefinition =
+        overtimeCycleForDate(date.year, date.monthValue)
+
+    fun overtimeCycleForDate(year: Int, month: Int): OvertimeCycleDefinition = when {
+        month in 2..5 -> buildFevMaiCycle(year)
+        month in 6..9 -> buildJunSetCycle(year)
+        month >= 10 -> buildOutJanCycle(year)
+        else -> buildOutJanCycle(year - 1)
+    }
+
+    fun overtimeCyclesForYear(year: Int): List<OvertimeCycleDefinition> = listOf(
+        buildFevMaiCycle(year),
+        buildJunSetCycle(year),
+        buildOutJanCycle(year)
+    )
+
+    fun cycleTagForMonth(month: Int): Triple<String, Boolean, Boolean> = when {
+        month in 2..5 -> Triple("Fev–Mai", month == 2, month == 5)
+        month in 6..9 -> Triple("Jun–Set", month == 6, month == 9)
+        else -> Triple("Out–Jan", month == 10, month == 1)
+    }
+
+    fun computeOvertimeCycleSummary(
+        cycle: OvertimeCycleDefinition,
+        monthLookup: (YearMonth) -> MonthRecord?,
+        defaults: DefaultTimes,
+        vacations: List<VacationPeriod> = emptyList(),
+        referenceDate: LocalDate = LocalDate.now()
+    ): OvertimeCycleSummary {
+        val summaries = cycle.months.map { ym ->
+            val rec = monthLookup(ym) ?: MonthRecord(year = ym.year, month = ym.monthValue)
+            computeMonthSummary(rec, defaults, vacations)
+        }
+
+        val totalCalendarDays = (ChronoUnit.DAYS.between(cycle.startDate, cycle.endDate).toInt() + 1)
+            .coerceAtLeast(1)
+
+        val status: OvertimeCycleStatus
+        val elapsedCalendarDays: Int
+        val daysRemaining: Int
+        when {
+            referenceDate.isAfter(cycle.endDate) -> {
+                status = OvertimeCycleStatus.CLOSED
+                elapsedCalendarDays = totalCalendarDays
+                daysRemaining = 0
+            }
+            referenceDate.isBefore(cycle.startDate) -> {
+                status = OvertimeCycleStatus.UPCOMING
+                elapsedCalendarDays = 0
+                daysRemaining = totalCalendarDays
+            }
+            else -> {
+                status = OvertimeCycleStatus.ACTIVE
+                elapsedCalendarDays = (ChronoUnit.DAYS.between(cycle.startDate, referenceDate).toInt() + 1)
+                    .coerceIn(1, totalCalendarDays)
+                daysRemaining = ChronoUnit.DAYS.between(referenceDate, cycle.endDate).toInt()
+                    .coerceAtLeast(0)
+            }
+        }
+
+        val progressFraction = (elapsedCalendarDays.toFloat() / totalCalendarDays.toFloat())
+            .coerceIn(0f, 1f)
+
+        return OvertimeCycleSummary(
+            cycle = cycle,
+            status = status,
+            months = summaries,
+            totalWorked = summaries.fold(Duration.ZERO) { acc, s -> acc.plus(s.workedMonthDuration) },
+            totalExpected = summaries.fold(Duration.ZERO) { acc, s -> acc.plus(s.expectedMonthDuration) },
+            totalBankBalance = summaries.fold(Duration.ZERO) { acc, s -> acc.plus(s.overtimeBankDelta) },
+            totalPositiveOvertime = summaries.fold(Duration.ZERO) { acc, s -> acc.plus(s.positiveOvertime) },
+            totalNegativeDeficit = summaries.fold(Duration.ZERO) { acc, s -> acc.plus(s.negativeDeficit) },
+            totalCalendarDays = totalCalendarDays,
+            elapsedCalendarDays = elapsedCalendarDays,
+            daysRemaining = daysRemaining,
+            progressFraction = progressFraction,
+            isClosingSoon = status == OvertimeCycleStatus.ACTIVE && daysRemaining <= 15,
+            isClosingDay = status == OvertimeCycleStatus.ACTIVE && referenceDate == cycle.endDate,
+            isResetDay = status == OvertimeCycleStatus.ACTIVE && referenceDate == cycle.startDate
+        )
     }
 }

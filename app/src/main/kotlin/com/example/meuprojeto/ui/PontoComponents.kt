@@ -63,6 +63,7 @@ import com.example.meuprojeto.data.DayType
 import com.example.meuprojeto.data.DefaultTimes
 import com.example.meuprojeto.data.Holiday
 import com.example.meuprojeto.data.MonthBalanceSummary
+import com.example.meuprojeto.data.OvertimeCycleSummary
 import com.example.meuprojeto.data.TimeUtils
 import com.example.meuprojeto.ui.icons.PontoIcons
 import com.example.meuprojeto.ui.theme.PontoDimens
@@ -501,6 +502,7 @@ private fun HeroPunchSlot(
 @Composable
 internal fun MonthlyBalanceSummaryCard(
     summary: MonthBalanceSummary,
+    currentCycle: OvertimeCycleSummary? = null,
     onFillWeekdays: () -> Unit
 ) {
     val extended = PontoTheme.colors
@@ -617,6 +619,66 @@ internal fun MonthlyBalanceSummaryCard(
                 MiniInfoPill("Extras: ${TimeUtils.formatDuration(summary.positiveOvertime)}")
                 if (!summary.negativeDeficit.isZero) {
                     MiniInfoPill("Saídas cedo: -${TimeUtils.formatDuration(summary.negativeDeficit)}")
+                }
+            }
+
+            if (currentCycle != null) {
+                val brFmt = remember { DateTimeFormatter.ofPattern("dd/MM/yyyy") }
+                val (bannerBg, bannerFg, bannerBorder) = when {
+                    currentCycle.isClosingSoon -> Triple(
+                        extended.warningContainer,
+                        extended.onWarningContainer,
+                        extended.warning.copy(alpha = 0.45f)
+                    )
+                    currentCycle.isResetDay -> Triple(
+                        extended.successContainer,
+                        extended.onSuccessContainer,
+                        extended.success.copy(alpha = 0.45f)
+                    )
+                    else -> Triple(
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                        MaterialTheme.colorScheme.onSurfaceVariant,
+                        extended.cardBorder
+                    )
+                }
+                val daysText = when {
+                    currentCycle.isClosingDay -> "Fecha hoje!"
+                    currentCycle.isResetDay -> "Novo ciclo iniciado hoje (banco zerado)"
+                    else -> "Faltam ${currentCycle.daysRemaining} dia(s)"
+                }
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(PontoDimens.RadiusMd),
+                    color = bannerBg,
+                    border = BorderStroke(1.dp, bannerBorder)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Icon(
+                            imageVector = PontoIcons.Calendar,
+                            contentDescription = null,
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .size(16.dp),
+                            tint = bannerFg
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Ciclo ${currentCycle.cycle.shortLabel} · fecha ${currentCycle.cycle.endDate.format(brFmt)} · $daysText",
+                                style = MaterialTheme.typography.labelMedium.tabular(),
+                                fontWeight = FontWeight.Bold,
+                                color = bannerFg
+                            )
+                            Text(
+                                text = "Saldo do ciclo: ${TimeUtils.formatSignedDuration(currentCycle.totalBankBalance)} · Zera e paga em ${currentCycle.cycle.nextResetDate.format(brFmt)}",
+                                style = MaterialTheme.typography.labelSmall.tabular(),
+                                color = bannerFg.copy(alpha = 0.9f)
+                            )
+                        }
+                    }
                 }
             }
 

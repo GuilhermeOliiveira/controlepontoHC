@@ -15,6 +15,8 @@ import com.example.meuprojeto.data.DeepLinkEvent
 import com.example.meuprojeto.data.SupabaseClientProvider
 import com.example.meuprojeto.ui.ControlePontoApp
 import com.example.meuprojeto.ui.theme.MeuProjetoTheme
+import com.example.meuprojeto.updates.AppUpdateManager
+import com.example.meuprojeto.updates.AppUpdatePromptBus
 import io.github.jan.supabase.auth.handleDeeplinks
 
 /**
@@ -48,6 +50,10 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        if (intent.getBooleanExtra(AppUpdateManager.EXTRA_OPEN_UPDATE_PROMPT, false)) {
+            AppUpdatePromptBus.requestOpen()
+        }
+        val schemeMatches = intent.data?.scheme?.equals(SupabaseClientProvider.OAUTH_SCHEME, ignoreCase = true) == true
         val event = AuthDeepLinkParser.parse(intent.dataString)
         if (event is DeepLinkEvent.Error) {
             AuthDeepLinkBus.emit(event)
@@ -55,6 +61,8 @@ class MainActivity : ComponentActivity() {
         }
         if (event != DeepLinkEvent.None) {
             AuthDeepLinkBus.emit(event)
+        }
+        if (schemeMatches || event != DeepLinkEvent.None) {
             runCatching { SupabaseClientProvider.client.handleDeeplinks(intent) }
         }
     }

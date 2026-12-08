@@ -6,6 +6,9 @@ import {
   type DefaultTimes,
   type MonthBalanceSummary,
   type MonthRecord,
+  type OvertimeCycleDefinition,
+  type OvertimeCycleStatus,
+  type OvertimeCycleSummary,
   type VacationPeriod,
   type YearOvertimeSummary
 } from './models'
@@ -268,4 +271,168 @@ export function excelSerial(year: number, month: number): number {
   const excelEpochUtc = Date.UTC(1899, 11, 30)
   const firstDayUtc = Date.UTC(year, month - 1, 1)
   return Math.round((firstDayUtc - excelEpochUtc) / 86_400_000)
+}
+
+function isoDateToUtcMs(isoDate: string): number {
+  const [y, m, d] = isoDate.split('-').map(Number)
+  return Date.UTC(y, m - 1, d)
+}
+
+function todayLocalIsoDate(): string {
+  const now = new Date()
+  return toIsoDate(now.getFullYear(), now.getMonth() + 1, now.getDate())
+}
+
+function buildFevMaiCycle(year: number): OvertimeCycleDefinition {
+  return {
+    id: `${year}-02`,
+    label: `Fev–Mai/${year}`,
+    shortLabel: 'Fev–Mai',
+    startDate: `${year}-02-01`,
+    endDate: `${year}-05-31`,
+    nextResetDate: `${year}-06-01`,
+    nextCycleLabel: `Jun–Set/${year}`,
+    months: [
+      { year, month: 2 },
+      { year, month: 3 },
+      { year, month: 4 },
+      { year, month: 5 }
+    ]
+  }
+}
+
+function buildJunSetCycle(year: number): OvertimeCycleDefinition {
+  return {
+    id: `${year}-06`,
+    label: `Jun–Set/${year}`,
+    shortLabel: 'Jun–Set',
+    startDate: `${year}-06-01`,
+    endDate: `${year}-09-30`,
+    nextResetDate: `${year}-10-01`,
+    nextCycleLabel: `Out/${year}–Jan/${year + 1}`,
+    months: [
+      { year, month: 6 },
+      { year, month: 7 },
+      { year, month: 8 },
+      { year, month: 9 }
+    ]
+  }
+}
+
+function buildOutJanCycle(startYear: number): OvertimeCycleDefinition {
+  const endYear = startYear + 1
+  return {
+    id: `${startYear}-10`,
+    label: `Out/${startYear}–Jan/${endYear}`,
+    shortLabel: 'Out–Jan',
+    startDate: `${startYear}-10-01`,
+    endDate: `${endYear}-01-31`,
+    nextResetDate: `${endYear}-02-01`,
+    nextCycleLabel: `Fev–Mai/${endYear}`,
+    months: [
+      { year: startYear, month: 10 },
+      { year: startYear, month: 11 },
+      { year: startYear, month: 12 },
+      { year: endYear, month: 1 }
+    ]
+  }
+}
+
+export function overtimeCycleForDate(year: number, month: number): OvertimeCycleDefinition {
+  if (month >= 2 && month <= 5) return buildFevMaiCycle(year)
+  if (month >= 6 && month <= 9) return buildJunSetCycle(year)
+  if (month >= 10) return buildOutJanCycle(year)
+  return buildOutJanCycle(year - 1)
+}
+
+export function overtimeCyclesForYear(year: number): OvertimeCycleDefinition[] {
+  return [buildFevMaiCycle(year), buildJunSetCycle(year), buildOutJanCycle(year)]
+}
+
+export function cycleTagForMonth(month: number): { label: string; isStart: boolean; isEnd: boolean } {
+  if (month >= 2 && month <= 5) {
+    return { label: 'Fev–Mai', isStart: month === 2, isEnd: month === 5 }
+  }
+  if (month >= 6 && month <= 9) {
+    return { label: 'Jun–Set', isStart: month === 6, isEnd: month === 9 }
+  }
+  return { label: 'Out–Jan', isStart: month === 10, isEnd: month === 1 }
+}
+
+export function computeOvertimeCycleSummary(
+  cycle: OvertimeCycleDefinition,
+  getMonthRecord: (year: number, month: number) => MonthRecord | undefined,
+  defaults: DefaultTimes,
+  vacations: VacationPeriod[] = [],
+  referenceIsoDate: string = todayLocalIsoDate()
+): OvertimeCycleSummary {
+  const summaries = cycle.months.map(({ year, month }) => {
+    const rec = getMonthRecord(year, month)
+    return computeMonthSummary(rec ?? { year, month, days: [] }, defaults, vacations)
+  })
+
+  let totalWorkedMinutes = 0
+  let totalExpectedMinutes = 0
+  let totalBankBalanceMinutes = 0
+  let totalPositiveOvertimeMinutes = 0
+  let totalNegativeDeficitMinutes = 0
+
+  for (const s of summaries) {
+    totalWorkedMinutes += s.workedMonthMinutes
+    totalExpectedMinutes += s.expectedMonthMinutes
+    totalBankBalanceMinutes += s.overtimeBankDeltaMinutes
+    totalPositiveOvertimeMinutes += s.positiveOvertimeMinutes
+    totalNegativeDeficitMinutes += s.negativeDeficitMinutes
+  }
+
+  const startMs = isoDateToUtcMs(cycle.startDate)
+  const endMs = isoDateToUtcMs(cycle.endDate)
+  const refMs = isoDateToUtcMs(referenceIsoDate)
+  const dayMs = 86_400_000
+
+  const totalCalendarDays = Math.max(1, Math.round((endMs - startMs) / dayMs) + 1)
+
+  let status: OvertimeCycleStatus = 'ACTIVE'
+  let elapsedCalendarDays = 0
+  let daysRemaining = 0
+
+  if (referenceIsoDate > cycle.endDate) {
+    status = 'CLOSED'
+    elapsedCalendarDays = totalCalendarDays
+    daysRemaining = 0
+  } else if (referenceIsoDate < cycle.startDate) {
+    status = 'UPCOMING'
+    elapsedCalendarDays = 0
+    daysRemaining = totalCalendarDays
+  } else {
+    status = 'ACTIVE'
+    elapsedCalendarDays = Math.min(
+      totalCalendarDays,
+      Math.max(1, Math.round((refMs - startMs) / dayMs) + 1)
+    )
+    daysRemaining = Math.max(0, Math.round((endMs - refMs) / dayMs))
+  }
+
+  const progressPercent = Math.min(
+    100,
+    Math.max(0, Math.round((elapsedCalendarDays / totalCalendarDays) * 100))
+  )
+
+  return {
+    cycle,
+    status,
+    months: summaries,
+    totalWorkedMinutes,
+    totalExpectedMinutes,
+    totalBankBalanceMinutes,
+    totalPositiveOvertimeMinutes,
+    totalNegativeDeficitMinutes,
+    totalCalendarDays,
+    elapsedCalendarDays,
+    daysRemaining,
+    progressPercent,
+    isClosingSoon: status === 'ACTIVE' && daysRemaining <= 15,
+    isClosingDay: status === 'ACTIVE' && referenceIsoDate === cycle.endDate,
+    isResetDay: status === 'ACTIVE' && referenceIsoDate === cycle.startDate
+  }
 }
