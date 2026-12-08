@@ -1,63 +1,105 @@
 # ControlePontoHC
 
-Aplicativo Android nativo desenvolvido em **Kotlin** e **Jetpack Compose** para registro rápido de ponto diário e exportação automatizada para planilha `.xlsx`, preservando integralmente a formatação, estilos, imagens e fórmulas do documento modelo.
+Plataforma multiplataforma (**Android nativo** em Kotlin/Jetpack Compose e **Web** em React/TypeScript) sincronizada em tempo real via **Supabase** para controle diário de ponto, banco de horas quadrimestral, gestão de férias e importação/exportação de planilhas `.xlsx` e `.csv`.
+
+- **Versão Android atual:** `2.2.0` (`versionCode = 4`)
+- **Web em produção (Firebase Hosting):** `https://controlepontohc.web.app`
+
+---
 
 ## Funcionalidades
 
-- **Batida rápida de ponto ("Hoje")**: botão contextual que registra automaticamente o horário atual na sequência *Entrada → Início do Almoço → Fim do Almoço → Saída*, com barra de progresso da jornada e feedback tátil.
-- **Edição e observações por dia**: editor em *ModalBottomSheet* com `TimePicker` de 24h, cálculo de total em tempo real, remoção individual de horários e chips rápidos (*Atestado*, *Feriado*, *Folga*, *Home Office*).
-- **Preenchimento em lote**: definição de horários padrão configuráveis e preenchimento automático de todos os dias úteis vazios do mês.
-- **Indicadores e filtros**: total mensal de horas, dias lançados, média diária e filtros (*Todos*, *Lançados*, *Pendentes*).
-- **Exportação `.xlsx` sem perda de layout**:
-  - Salvar diretamente no armazenamento do dispositivo via *Storage Access Framework* (SAF).
-  - Compartilhar via `FileProvider` (WhatsApp, e-mail, Drive, etc.).
-  - Manipulação direta de XML dentro do pacote ZIP (`java.util.zip`), sem dependências pesadas como Apache POI.
-- **Tema claro e escuro**: suporte completo a Light/Dark Mode com contraste WCAG AA (`>= 4.5:1`), fonte *Plus Jakarta Sans* com algarismos tabulares (`tnum`) e ícones vetoriais consistentes.
+### Ponto Diário e Jornadas
+- **Sincronização em nuvem (Supabase) + modo offline (Android)**: edição instantânea com persistência local e fila de pendências para envio quando a conexão retornar (`PendingSyncHighlightBanner`).
+- **Edição por dia e tipos de jornada**: registro de *Entrada*, *Início do Almoço*, *Fim do Almoço*, *Saída*, observações e status (*Normal*, *Atestado*, *Feriado*, *Folga*, *Home Office*). Feriados e atestados reduzem automaticamente a meta mensal esperada.
+- **Preenchimento em lote e horários padrão**: configuração de horários padrão por usuário com preenchimento rápido dos dias úteis vazios.
+
+### Banco de Horas (Aba Extras — Ciclos de 4 Meses)
+- **Ciclos quadrimestrais automáticos**:
+  - **1º Ciclo:** Fevereiro a Maio (fecha e remunera/zera na virada de Maio para Junho).
+  - **2º Ciclo:** Junho a Setembro (fecha e remunera/zera na virada de Setembro para Outubro).
+  - **3º Ciclo:** Outubro a Janeiro (fecha e remunera/zera na virada de Janeiro para Fevereiro).
+- **UI/UX em duas visões (`Ciclo atual` e `Histórico anual`)**: saldo consolidado do ciclo vigente, extras (`+`), saídas (`−`), progresso do ciclo, aviso de fechamento/pagamento e meses clicáveis para abrir diretamente na aba **Ponto**.
+
+### Importação & Exportação de Planilhas
+- **Exportação `.xlsx` fiel ao modelo (`XlsxExporter`)**: gera planilhas preservando layout, estilos, imagens e fórmulas diretamente no XML do pacote ZIP.
+- **Importação de Planilha de Horas `.xlsx` (`XlsxImporter` / `xlsxImporter.ts`)**: aceita qualquer nome de arquivo, lê os registros do mês e preenche o app automaticamente após pré-visualização.
+- **Importação da Catraca `.csv` (`TurnstileCsvImporter` / `turnstileCsv.ts`)**: extrai automaticamente a primeira entrada e a última saída de cada dia.
+
+### Autenticação, Lembretes e Atualizações OTA
+- **Login e sessão fluida**: suporte a e-mail/senha, recuperação de senha, cadastro com confirmação e login com Google (incluindo deep link `controlepontohc://login-callback` no Android) + tela animada de restauração de sessão no app (`SessionLoadingScreen`).
+- **Lembretes de ponto (Android)**: notificações locais **5 minutos antes** do horário padrão de entrada e de saída, ignorando fins de semana e períodos de férias (`PontoReminderScheduler`).
+- **Atualizações automáticas OTA (Android)**: verificação automática na abertura do app (inclusive antes do login) consultando `https://controlepontohc.web.app/updates/version.json`, pré-validação HTTPS do arquivo, download do APK no bucket público `app-updates` do **Supabase Storage** para a pasta `Downloads` e abertura do instalador do sistema (`AppUpdateManager`).
+
+---
 
 ## Stack & Arquitetura
 
-- **Linguagem**: Kotlin `2.3.20` (JVM Toolchain 17)
-- **UI**: Jetpack Compose + Material 3 (`androidx.compose.material3`)
-- **Arquitetura**: MVVM unidirecional (`StateFlow` + `SharedFlow`)
-- **Persistência local**: JSON com `kotlinx-serialization-json` em armazenamento interno (`filesDir/ponto/`)
-- **Exportação de planilhas**: `XlsxExporter` em Kotlin puro (`ZipInputStream` / `ZipOutputStream` + substituição pontual de células em `sheet1.xml` e `workbook.xml`)
-- **Build**: Gradle `9.1.0` + Android Gradle Plugin `9.0.1` (`minSdk = 26`, `targetSdk = 36`)
+### Android (`app/`)
+- **Linguagem & UI**: Kotlin + Jetpack Compose + Material 3 (`minSdk = 26`, `targetSdk = 36`)
+- **Arquitetura**: MVVM (`StateFlow` / `SharedFlow`)
+- **Backend SDK**: Supabase Kotlin (`supabase-kt`: Auth + Postgrest) + Ktor Android
+- **Build**: Gradle `9.1.0` + Android Gradle Plugin
+
+### Web (`web/`)
+- **Framework**: React + TypeScript + Vite (`vite build`) + Tailwind CSS
+- **Backend & Hosting**: `@supabase/supabase-js` + Firebase Hosting (`controlepontohc.web.app`)
+- **Testes**: Vitest (`vitest run`)
+
+---
 
 ## Estrutura do Projeto
 
 ```text
 ├── app/src/main/
-│   ├── assets/planilha_template.xlsx        # Modelo original preservado
-│   ├── kotlin/com/example/meuprojeto/
-│   │   ├── MainActivity.kt                  # Entry point Edge-to-Edge
-│   │   ├── data/
-│   │   │   ├── model.kt                     # DayRecord, MonthRecord, DefaultTimes, TimeUtils
-│   │   │   ├── PontoRepository.kt           # Persistência local em JSON
-│   │   │   └── XlsxExporter.kt              # Exportador .xlsx byte-preserving
-│   │   └── ui/
-│   │       ├── PontoViewModel.kt            # Estado e regras de negócio
-│   │       ├── PontoScreen.kt               # Tela principal e barra superior
-│   │       ├── PontoComponents.kt           # Card Hoje, KPIs, filtros e lista
-│   │       ├── PontoDialogs.kt              # BottomSheet de edição e diálogos
-│   │       ├── icons/PontoIcons.kt          # Ícones vetoriais estilo Lucide
-│   │       └── theme/                       # Color, Theme, Type (Plus Jakarta Sans)
-│   └── res/                                 # Fontes, ícones adaptativos e FileProvider
-└── Teste/unit/com/example/meuprojeto/       # Testes unitários JVM (TimeUtilsTest, XlsxExporterTest)
+│   ├── AndroidManifest.xml
+│   ├── assets/planilha_template.xlsx              # Modelo oficial preservado
+│   └── kotlin/com/example/meuprojeto/
+│       ├── MainActivity.kt                        # Entry point e deep links OAuth/OTA
+│       ├── data/                                  # Modelos, Supabase, CSV/XLSX import & export
+│       ├── notifications/                         # Lembretes 5 min antes (AlarmManager + BootReceiver)
+│       ├── updates/                               # Verificação, download e instalação OTA do APK
+│       └── ui/                                    # Telas Compose (Auth, Loading, Ponto, Extras, Férias, Perfil)
+├── web/
+│   ├── public/updates/version.json                # Manifesto OTA apontando para o Supabase Storage
+│   └── src/
+│       ├── components/                            # Páginas e shell da aplicação Web
+│       └── lib/                                   # Supabase, cálculos, importadores e exportador .xlsx
+├── Teste/
+│   ├── unit/com/example/meuprojeto/               # Testes unitários JVM (Android)
+│   └── web/                                       # Testes unitários Web (Vitest)
+├── APK/                                           # Saída local ignorada pelo Git (ControlePontoHC.apk)
+├── supabase_schema.sql                            # Tabelas, RLS, bucket público app-updates e reload PostgREST
+└── firebase.json                                  # Configuração do Firebase Hosting (web/dist)
 ```
 
-## Como executar e testar
+---
 
-### Pré-requisitos
-- JDK 17+ (`JAVA_HOME`)
-- Android SDK (`ANDROID_HOME`, Platform 36, Build-Tools 36)
+## Como Executar, Testar e Publicar
 
-### Testes unitários
+### 1. Configurar o Supabase
+Execute o script completo [supabase_schema.sql](file:///c:/Projetos/MeuProjeto/supabase_schema.sql) no **SQL Editor** do Supabase. Ele cria/atualiza as tabelas (`profiles`, `time_records`, `vacations`), políticas RLS e o bucket público **`app-updates`** no Storage.
+
+### 2. Android (Testes e APK)
 ```powershell
+# Rodar testes unitários (em Teste/unit/)
 .\gradlew.bat testDebugUnitTest
-```
 
-### Gerar APK de debug
-```powershell
+# Gerar APK de debug
 .\gradlew.bat assembleDebug
 ```
-O APK será gerado em `app/build/outputs/apk/debug/app-debug.apk`.
+O APK é gerado em `app/build/outputs/apk/debug/app-debug.apk` (copiado para `APK/ControlePontoHC.apk` para distribuição).
+
+### 3. Web (Testes, Build e Deploy no Firebase Hosting)
+```powershell
+Set-Location web
+npx vitest run
+npm run build
+Set-Location ..
+npx -y firebase-tools@latest deploy --only hosting --project controlepontohc --non-interactive
+```
+
+### 4. Publicar nova versão OTA do APK Android
+1. Incremente `versionCode` e `versionName` em `app/build.gradle.kts` e gere o novo `APK/ControlePontoHC.apk`.
+2. Faça upload do `ControlePontoHC.apk` no bucket público **`app-updates`** do Supabase Storage (substituindo o arquivo anterior).
+3. Atualize `versionCode`, `versionName`, `apkUrl` (com `?v=<versao>`) e `releaseNotes` em `web/public/updates/version.json` e publique o Firebase Hosting.
