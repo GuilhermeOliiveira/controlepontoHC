@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -20,6 +21,8 @@ import com.example.meuprojeto.data.NetworkMonitor
 import com.example.meuprojeto.data.PendingSyncQueue
 import com.example.meuprojeto.data.PontoRepository
 import com.example.meuprojeto.data.TimeUtils
+import com.example.meuprojeto.data.TurnstileCsvImporter
+import com.example.meuprojeto.data.TurnstileImportPreview
 import com.example.meuprojeto.data.VacationConfig
 import com.example.meuprojeto.data.VacationPeriod
 import com.example.meuprojeto.data.XlsxExporter
@@ -60,7 +63,8 @@ data class PontoUiState(
     val isSyncing: Boolean = false,
     val isOnline: Boolean = true,
     val hasPendingSync: Boolean = false,
-    val pendingChangesCount: Int = 0
+    val pendingChangesCount: Int = 0,
+    val turnstileImportPreview: TurnstileImportPreview? = null
 )
 
 /**
@@ -102,6 +106,7 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
         currentUserId = userId
         syncedYears.clear()
         inFlightGenerations.clear()
+        _uiState.value = _uiState.value.copy(turnstileImportPreview = null)
         viewModelScope.launch {
             reloadAll(syncCloud = false)
             if (userId.isNotBlank() && networkMonitor.checkOnlineNow()) {
@@ -161,7 +166,8 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
             isSyncing = false,
             isOnline = networkMonitor.checkOnlineNow(),
             hasPendingSync = pendingCount > 0,
-            pendingChangesCount = pendingCount
+            pendingChangesCount = pendingCount,
+            turnstileImportPreview = _uiState.value.turnstileImportPreview
         )
     }
 
@@ -633,7 +639,8 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.value = _uiState.value.copy(
             isOnline = networkMonitor.checkOnlineNow(),
             hasPendingSync = pendingCount > 0,
-            pendingChangesCount = pendingCount
+            pendingChangesCount = pendingCount,
+            turnstileImportPreview = _uiState.value.turnstileImportPreview
         )
     }
 
@@ -656,6 +663,137 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
 
     fun suggestedFileName(): String {
         return "Planilha de Horas %02d.xlsx".format(_uiState.value.selectedMonth.monthValue)
+    }
+
+    fun loadTurnstileCsv(uri: Uri, userCpf: String) {
+        viewModelScope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    val resolver = getApplication<Application>().contentResolver
+                    val displayName = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                        ?.use { cursor ->
+                            val colIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (colIdx >= 0 && cursor.moveToFirst()) cursor.getString(colIdx) else null
+                        }
+                        ?.takeIf { it.isNotBlank() }
+                        ?: "planilha_catraca.csv"
+
+                    val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: error("Não foi possível abrir o arquivo selecionado.")
+
+                    TurnstileCsvImporter.parse(
+                        bytes = bytes,
+                        fileName = displayName,
+                        preferredCpf = userCpf
+                    )
+                }
+            }
+            result.onSuccess { preview ->
+                _uiState.value = _uiState.value.copy(turnstileImportPreview = preview)
+            }.onFailure { err ->
+                _messages.emit(
+                    "Não foi possível ler a planilha da catraca: ${err.localizedMessage ?: "formato inválido"}"
+                )
+            }
+        }
+    }
+
+    fun dismissTurnstileImport() {
+        _uiState.value = _uiState.value.copy(turnstileImportPreview = null)
+    }
+
+    fun confirmTurnstileImport(includeDefaultLunch: Boolean, overwriteExisting: Boolean) {
+        val preview = _uiState.value.turnstileImportPreview ?: return
+        _uiState.value = _uiState.value.copy(turnstileImportPreview = null)
+
+        viewModelScope.launch {
+            val state = _uiState.value
+            val defaults = state.defaults
+            val defAlmIni = TimeUtils.parse(defaults.almocoInicio)
+            val defAlmFim = TimeUtils.parse(defaults.almocoFim)
+
+            val groupedByMonth = preview.days.groupBy { YearMonth.from(it.date) }
+            val updatedMonths = mutableMapOf<YearMonth, MonthRecord>()
+            var importedCount = 0
+            var cappedCount = 0
+
+            for ((ym, importedDays) in groupedByMonth) {
+                val baseMonth = if (ym == state.selectedMonth) {
+                    state.month
+                } else {
+                    repository.load(currentUserId, ym)
+                }
+                val byDay = baseMonth.days.associateBy { it.day }.toMutableMap()
+                var monthChanged = false
+
+                for (item in importedDays) {
+                    val dayNum = item.date.dayOfMonth
+                    val existing = byDay[dayNum]
+                    val hasExistingTimes = existing != null && (
+                        !existing.entrada.isNullOrBlank() ||
+                            !existing.almocoInicio.isNullOrBlank() ||
+                            !existing.almocoFim.isNullOrBlank() ||
+                            !existing.saida.isNullOrBlank()
+                        )
+                    if (!overwriteExisting && hasExistingTimes) continue
+
+                    val entTime = TimeUtils.parse(item.firstEntry)
+                    val saiTime = TimeUtils.parse(item.lastExit)
+                    val applyLunch = includeDefaultLunch &&
+                        entTime != null &&
+                        saiTime != null &&
+                        defAlmIni != null &&
+                        defAlmFim != null &&
+                        entTime.isBefore(defAlmIni) &&
+                        saiTime.isAfter(defAlmFim)
+
+                    val updatedRecord = DayRecord(
+                        day = dayNum,
+                        entrada = item.firstEntry,
+                        almocoInicio = if (applyLunch) defaults.almocoInicio else null,
+                        almocoFim = if (applyLunch) defaults.almocoFim else null,
+                        saida = item.lastExit,
+                        observacao = existing?.observacao.orEmpty(),
+                        type = existing?.type ?: DayType.NORMAL,
+                        ignoreAutoHoliday = existing?.ignoreAutoHoliday ?: false
+                    )
+                    byDay[dayNum] = updatedRecord
+                    importedCount++
+                    monthChanged = true
+                    if (TimeUtils.exceedsDailyLimit(updatedRecord)) {
+                        cappedCount++
+                    }
+                }
+
+                if (monthChanged) {
+                    val newMonth = baseMonth.copy(days = byDay.values.sortedBy { it.day })
+                    saveAndTrySyncMonth(newMonth)
+                    updatedMonths[ym] = newMonth
+                }
+            }
+
+            if (updatedMonths.isEmpty()) {
+                _messages.emit("Nenhum dia novo para importar (todos os dias já estavam preenchidos).")
+                return@launch
+            }
+
+            val targetSelectedMonth = if (state.selectedMonth in updatedMonths) {
+                state.selectedMonth
+            } else {
+                updatedMonths.keys.max()
+            }
+            val targetMonth = updatedMonths[targetSelectedMonth] ?: repository.load(currentUserId, targetSelectedMonth)
+            refreshSummaries(selectedMonth = targetSelectedMonth, month = targetMonth)
+
+            val capNotice = if (cappedCount > 0) {
+                " ($cappedCount dia(s) com limite de 10:00 aplicado)."
+            } else {
+                ""
+            }
+            _messages.emit(
+                "$importedCount dia(s) importado(s) em ${updatedMonths.size} mês(es)!$capNotice"
+            )
+        }
     }
 
     /**
@@ -811,7 +949,8 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
             yearSummary = TimeUtils.computeYearSummary(overtimeYear, yearMonths, defaults, vacations.periods),
             isOnline = networkMonitor.checkOnlineNow(),
             hasPendingSync = pendingCount > 0,
-            pendingChangesCount = pendingCount
+            pendingChangesCount = pendingCount,
+            turnstileImportPreview = _uiState.value.turnstileImportPreview
         )
     }
 

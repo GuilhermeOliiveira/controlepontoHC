@@ -19,3 +19,4 @@ Teste/saida_exemplo.xlsx
 
 # Local reference / design tooling files
 Planilha de Horas 11.xlsx
+*.csv

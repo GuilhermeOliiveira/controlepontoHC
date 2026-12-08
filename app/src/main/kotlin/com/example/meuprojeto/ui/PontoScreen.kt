@@ -94,7 +94,7 @@ fun PontoTabContent(
             start = PontoDimens.SpaceLg,
             end = PontoDimens.SpaceLg,
             top = PontoDimens.SpaceSm,
-            bottom = PontoDimens.Space2xl
+            bottom = 96.dp
         ),
         verticalArrangement = Arrangement.spacedBy(PontoDimens.SpaceMd)
     ) {

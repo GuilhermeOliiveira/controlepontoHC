@@ -568,6 +568,26 @@ object PontoIcons {
         }
     }
 
+    val Upload: ImageVector by lazy {
+        lucideIcon("Upload") {
+            strokePath {
+                moveTo(21f, 15f)
+                verticalLineTo(19f)
+                arcTo(2f, 2f, 0f, false, true, 19f, 21f)
+                horizontalLineTo(5f)
+                arcTo(2f, 2f, 0f, false, true, 3f, 19f)
+                verticalLineTo(15f)
+            }
+            strokePath {
+                moveTo(17f, 8f)
+                lineTo(12f, 3f)
+                lineTo(7f, 8f)
+                moveTo(12f, 3f)
+                verticalLineTo(15f)
+            }
+        }
+    }
+
     val GoogleG: ImageVector by lazy {
         ImageVector.Builder(
             name = "GoogleG",

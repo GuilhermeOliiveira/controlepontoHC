@@ -6,6 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,22 +17,28 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedTextField
@@ -44,6 +51,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -69,10 +77,14 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.meuprojeto.data.DefaultTimes
+import com.example.meuprojeto.data.TurnstileImportPreview
 import com.example.meuprojeto.ui.icons.PontoIcons
 import com.example.meuprojeto.ui.theme.PontoDimens
 import com.example.meuprojeto.ui.theme.PontoTheme
+import com.example.meuprojeto.ui.theme.tabular
 import kotlinx.coroutines.launch
+import java.time.format.DateTimeFormatter
 
 private enum class AppTab(
     val label: String,
@@ -184,6 +196,15 @@ private fun MainAppShell(
 
     var currentTab by rememberSaveable { mutableStateOf(AppTab.PONTO) }
     var showExportMenu by remember { mutableStateOf(false) }
+    var showFabSheet by remember { mutableStateOf(false) }
+
+    val openTurnstileCsvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            pontoViewModel.loadTurnstileCsv(uri, authState.profile.cpf)
+        }
+    }
 
     val saveDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument(
@@ -353,6 +374,23 @@ private fun MainAppShell(
                 )
             }
         },
+        floatingActionButton = {
+            if (currentTab == AppTab.PONTO) {
+                val extended = PontoTheme.colors
+                FloatingActionButton(
+                    onClick = { showFabSheet = true },
+                    shape = RoundedCornerShape(16.dp),
+                    containerColor = extended.accentCta,
+                    contentColor = extended.onAccentCta
+                ) {
+                    Icon(
+                        imageVector = PontoIcons.Plus,
+                        contentDescription = "Ações rápidas",
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+        },
         bottomBar = {
             NavigationBar(
                 containerColor = MaterialTheme.colorScheme.surface,
@@ -452,6 +490,147 @@ private fun MainAppShell(
                 }
             }
         }
+    }
+
+    if (showFabSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val extended = PontoTheme.colors
+        ModalBottomSheet(
+            onDismissRequest = { showFabSheet = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(topStart = PontoDimens.RadiusXl, topEnd = PontoDimens.RadiusXl)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = PontoDimens.SpaceXl)
+                    .padding(bottom = PontoDimens.Space2xl),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Ações rápidas",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 64.dp)
+                        .clip(RoundedCornerShape(PontoDimens.RadiusLg))
+                        .clickable {
+                            showFabSheet = false
+                            openTurnstileCsvLauncher.launch(arrayOf("*/*"))
+                        },
+                    shape = RoundedCornerShape(PontoDimens.RadiusLg),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(extended.accentCta),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = PontoIcons.Upload,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                                tint = extended.onAccentCta
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Importar planilha da catraca (.csv)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Lê a 1ª entrada e a última saída de cada dia automaticamente",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 56.dp)
+                        .clip(RoundedCornerShape(PontoDimens.RadiusLg))
+                        .clickable {
+                            showFabSheet = false
+                            pontoViewModel.punchNow()
+                        },
+                    shape = RoundedCornerShape(PontoDimens.RadiusLg),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, extended.cardBorder)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.surface),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = PontoIcons.Clock,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Bater ponto agora",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Registra o próximo horário livre do dia de hoje",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pontoState.turnstileImportPreview?.let { preview ->
+        TurnstileImportPreviewDialog(
+            preview = preview,
+            defaults = pontoState.defaults,
+            onDismiss = pontoViewModel::dismissTurnstileImport,
+            onConfirm = pontoViewModel::confirmTurnstileImport
+        )
     }
 
     if (authState.requiresPasswordReset) {
@@ -554,6 +733,178 @@ private fun MainAppShell(
             }
         )
     }
+}
+
+@Composable
+private fun TurnstileImportPreviewDialog(
+    preview: TurnstileImportPreview,
+    defaults: DefaultTimes,
+    onDismiss: () -> Unit,
+    onConfirm: (includeDefaultLunch: Boolean, overwriteExisting: Boolean) -> Unit
+) {
+    val extended = PontoTheme.colors
+    var includeDefaultLunch by remember { mutableStateOf(true) }
+    var overwriteExisting by remember { mutableStateOf(true) }
+
+    val brFmt = remember { DateTimeFormatter.ofPattern("dd/MM/yyyy") }
+    val shortDayFmt = remember { DateTimeFormatter.ofPattern("dd/MM") }
+    val startStr = preview.startDate?.format(brFmt).orEmpty()
+    val endStr = preview.endDate?.format(brFmt).orEmpty()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(PontoDimens.RadiusXl),
+        icon = {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = PontoIcons.Upload,
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp),
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            }
+        },
+        title = { Text("Importar relatório da catraca") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = preview.fileName,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(PontoDimens.RadiusMd),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    border = BorderStroke(1.dp, extended.cardBorder)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "${preview.days.size} dia(s) · ${preview.affectedMonths.size} mês(es) · ${preview.totalEventsRead} leituras",
+                            style = MaterialTheme.typography.labelMedium.tabular(),
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        if (startStr.isNotEmpty() && endStr.isNotEmpty()) {
+                            Text(
+                                text = "Período: $startStr a $endStr",
+                                style = MaterialTheme.typography.bodySmall.tabular(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (preview.filteredByCpf) {
+                            Text(
+                                text = "Filtrado automaticamente pelo CPF do seu perfil.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = extended.success
+                            )
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    preview.days.take(6).forEach { day ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = day.date.format(shortDayFmt),
+                                style = MaterialTheme.typography.bodySmall.tabular(),
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "${day.firstEntry ?: "--:--"} → ${day.lastExit ?: "--:--"}",
+                                style = MaterialTheme.typography.bodySmall.tabular(),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                    if (preview.days.size > 6) {
+                        Text(
+                            text = "+ ${preview.days.size - 6} dia(s) adicionais",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(RoundedCornerShape(PontoDimens.RadiusSm))
+                        .clickable { includeDefaultLunch = !includeDefaultLunch }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Checkbox(
+                        checked = includeDefaultLunch,
+                        onCheckedChange = { includeDefaultLunch = it }
+                    )
+                    Text(
+                        text = "Incluir almoço padrão (${defaults.almocoInicio} – ${defaults.almocoFim})",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(RoundedCornerShape(PontoDimens.RadiusSm))
+                        .clickable { overwriteExisting = !overwriteExisting }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Checkbox(
+                        checked = overwriteExisting,
+                        onCheckedChange = { overwriteExisting = it }
+                    )
+                    Text(
+                        text = "Sobrescrever dias já preenchidos",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(includeDefaultLunch, overwriteExisting) },
+                shape = RoundedCornerShape(PontoDimens.RadiusSm)
+            ) {
+                Text("Importar ${preview.days.size} dias")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancelar")
+            }
+        }
+    )
 }
 
 @Composable
