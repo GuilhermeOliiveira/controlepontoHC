@@ -1021,12 +1021,12 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
      * Exporta a planilha do mês selecionado diretamente para uma URI escolhida pelo usuário via SAF,
      * garantindo truncamento completo antes da gravação binária.
      */
-    fun exportTo(uri: Uri) {
+    fun exportTo(uri: Uri, employeeName: String = "", employeeCpf: String = "") {
         viewModelScope.launch {
             val result = runCatching {
                 val month = _uiState.value.month
                 withContext(Dispatchers.IO) {
-                    val bytes = buildExportBytes(month)
+                    val bytes = buildExportBytes(month, employeeName, employeeCpf)
                     val resolver = getApplication<Application>().contentResolver
                     val wroteViaFd = runCatching {
                         val pfd = resolver.openFileDescriptor(uri, "wt")
@@ -1066,14 +1066,14 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * Salva a planilha diretamente na pasta Downloads do Android (sem depender de seletor de pasta).
      */
-    fun exportToDownloads() {
+    fun exportToDownloads(employeeName: String = "", employeeCpf: String = "") {
         viewModelScope.launch {
             val fileName = suggestedFileName()
             val result = runCatching {
                 val month = _uiState.value.month
                 withContext(Dispatchers.IO) {
                     val context = getApplication<Application>()
-                    val bytes = buildExportBytes(month)
+                    val bytes = buildExportBytes(month, employeeName, employeeCpf)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         val resolver = context.contentResolver
                         val values = ContentValues().apply {
@@ -1124,12 +1124,12 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * Gera a planilha em cache interno e retorna uma URI segura via FileProvider para compartilhamento.
      */
-    suspend fun exportForShare(): Uri {
+    suspend fun exportForShare(employeeName: String = "", employeeCpf: String = ""): Uri {
         val context = getApplication<Application>()
         val month = _uiState.value.month
         val fileName = suggestedFileName()
         return withContext(Dispatchers.IO) {
-            val bytes = buildExportBytes(month)
+            val bytes = buildExportBytes(month, employeeName, employeeCpf)
             val exportDir = File(context.cacheDir, "export").apply { mkdirs() }
             val outFile = File(exportDir, fileName)
             outFile.writeBytes(bytes)
@@ -1137,12 +1137,23 @@ class PontoViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun buildExportBytes(month: MonthRecord): ByteArray {
+    private fun buildExportBytes(
+        month: MonthRecord,
+        employeeName: String = "",
+        employeeCpf: String = ""
+    ): ByteArray {
         val context = getApplication<Application>()
         val vacations = _uiState.value.vacations.periods
         return ByteArrayOutputStream().use { baos ->
             context.assets.open("planilha_template.xlsx").use { template ->
-                XlsxExporter.export(template, baos, month, vacations)
+                XlsxExporter.export(
+                    template = template,
+                    output = baos,
+                    month = month,
+                    vacations = vacations,
+                    employeeName = employeeName,
+                    employeeCpf = employeeCpf
+                )
             }
             baos.toByteArray()
         }

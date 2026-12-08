@@ -1,4 +1,5 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
+import { formatCpf } from './cpfUtils'
 import { holidaysForMonth } from './holidays'
 import { vacationPeriodContains, type DayRecord, type MonthRecord, type VacationPeriod } from './models'
 import {
@@ -164,14 +165,36 @@ export function updateSheetXml(
   xml: string,
   month: MonthRecord,
   vacations: VacationPeriod[] = [],
-  sharedStrings: SharedStringsTable = SharedStringsTable.empty()
+  sharedStrings: SharedStringsTable = SharedStringsTable.empty(),
+  employeeName?: string,
+  employeeCpf?: string
 ): string {
   const totalDays = daysInMonth(month.year, month.month)
   const byDay = new Map<number, DayRecord>()
   for (const d of month.days) byDay.set(d.day, d)
   const autoHolidays = holidaysForMonth(month.year, month.month)
 
-  let result = replaceCell(xml, 'D6', (styleAttr) => {
+  let result = xml
+  const cleanName = employeeName?.trim() || ''
+  if (cleanName) {
+    result = replaceCell(result, 'D4', (styleAttr) => {
+      const idx = sharedStrings.indexOfOrAdd(cleanName)
+      return `<c r="D4"${styleAttr} t="s"><v>${idx}</v></c>`
+    })
+  }
+
+  if (employeeCpf !== undefined) {
+    const formattedCpf = formatCpf(employeeCpf)
+    result = replaceCell(result, 'D5', (styleAttr) => {
+      if (formattedCpf) {
+        const idx = sharedStrings.indexOfOrAdd(formattedCpf)
+        return `<c r="D5"${styleAttr} t="s"><v>${idx}</v></c>`
+      }
+      return `<c r="D5"${styleAttr}/>`
+    })
+  }
+
+  result = replaceCell(result, 'D6', (styleAttr) => {
     return `<c r="D6"${styleAttr}><v>${excelSerial(month.year, month.month).toFixed(1)}</v></c>`
   })
 
@@ -242,7 +265,9 @@ export function updateSheetXml(
 export function exportXlsxFromTemplate(
   templateBytes: Uint8Array,
   month: MonthRecord,
-  vacations: VacationPeriod[] = []
+  vacations: VacationPeriod[] = [],
+  employeeName?: string,
+  employeeCpf?: string
 ): Uint8Array {
   const unpacked = unzipSync(templateBytes)
   const outputEntries: Record<string, Uint8Array> = {}
@@ -262,7 +287,14 @@ export function exportXlsxFromTemplate(
     throw new Error('xl/worksheets/sheet1.xml não encontrado no modelo.')
   }
 
-  const updatedSheet = updateSheetXml(strFromU8(sheetBytes), month, vacations, sharedStrings)
+  const updatedSheet = updateSheetXml(
+    strFromU8(sheetBytes),
+    month,
+    vacations,
+    sharedStrings,
+    employeeName,
+    employeeCpf
+  )
   outputEntries['xl/worksheets/sheet1.xml'] = strToU8(updatedSheet)
 
   const sharedRefsMatches = updatedSheet.match(/<c\b[^>]*\bt="s"/g)

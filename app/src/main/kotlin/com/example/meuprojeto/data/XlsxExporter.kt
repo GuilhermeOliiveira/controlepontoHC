@@ -36,7 +36,9 @@ object XlsxExporter {
         template: InputStream,
         output: OutputStream,
         month: MonthRecord,
-        vacations: List<VacationPeriod> = emptyList()
+        vacations: List<VacationPeriod> = emptyList(),
+        employeeName: String? = null,
+        employeeCpf: String? = null
     ) {
         val entries = LinkedHashMap<String, ByteArray>()
         ZipInputStream(template).use { zis ->
@@ -56,7 +58,14 @@ object XlsxExporter {
 
         val origSheetXml = entries["xl/worksheets/sheet1.xml"]?.toString(Charsets.UTF_8)
             ?: error("xl/worksheets/sheet1.xml não encontrado no modelo.")
-        val updatedSheetXml = updateSheetXml(origSheetXml, month, vacations, sharedStrings)
+        val updatedSheetXml = updateSheetXml(
+            xml = origSheetXml,
+            month = month,
+            vacations = vacations,
+            sharedStrings = sharedStrings,
+            employeeName = employeeName,
+            employeeCpf = employeeCpf
+        )
         entries["xl/worksheets/sheet1.xml"] = updatedSheetXml.toByteArray(Charsets.UTF_8)
 
         val totalSharedRefs = sharedStringCellRegex.findAll(updatedSheetXml).count()
@@ -98,14 +107,37 @@ object XlsxExporter {
         xml: String,
         month: MonthRecord,
         vacations: List<VacationPeriod> = emptyList(),
-        sharedStrings: SharedStringsTable = SharedStringsTable.empty()
+        sharedStrings: SharedStringsTable = SharedStringsTable.empty(),
+        employeeName: String? = null,
+        employeeCpf: String? = null
     ): String {
         val ym = YearMonth.of(month.year, month.month)
         val daysInMonth = ym.lengthOfMonth()
         val byDay = month.days.associateBy { it.day }
         val autoHolidays = BrazilSpHolidays.holidaysForMonth(ym)
 
-        var result = replaceCell(xml, "D6") { styleAttr, _ ->
+        var result = xml
+        val cleanName = employeeName?.trim().orEmpty()
+        if (cleanName.isNotEmpty()) {
+            result = replaceCell(result, "D4") { styleAttr, _ ->
+                val idx = sharedStrings.indexOfOrAdd(cleanName)
+                """<c r="D4"$styleAttr t="s"><v>$idx</v></c>"""
+            }
+        }
+
+        if (employeeCpf != null) {
+            val formattedCpf = CpfUtils.format(employeeCpf)
+            result = replaceCell(result, "D5") { styleAttr, _ ->
+                if (formattedCpf.isNotEmpty()) {
+                    val idx = sharedStrings.indexOfOrAdd(formattedCpf)
+                    """<c r="D5"$styleAttr t="s"><v>$idx</v></c>"""
+                } else {
+                    """<c r="D5"$styleAttr/>"""
+                }
+            }
+        }
+
+        result = replaceCell(result, "D6") { styleAttr, _ ->
             """<c r="D6"$styleAttr><v>${TimeUtils.excelSerial(ym)}</v></c>"""
         }
 

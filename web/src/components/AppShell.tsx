@@ -13,7 +13,7 @@ import {
   X
 } from 'lucide-react'
 import type { ThemeMode } from '../lib/theme'
-import { formatCpf, isValidCpf } from '../lib/cpfUtils'
+import { digitsOnlyCpf, formatCpf, isValidCpf } from '../lib/cpfUtils'
 import { holidayOn, holidaysForMonth } from '../lib/holidays'
 import {
   countVisiblePending,
@@ -111,6 +111,7 @@ export function AppShell({
   const [overwriteExisting, setOverwriteExisting] = useState(true)
   const [xlsxPreview, setXlsxPreview] = useState<XlsxImportPreview | null>(null)
   const [xlsxOverwriteExisting, setXlsxOverwriteExisting] = useState(true)
+  const [showMissingCpfModal, setShowMissingCpfModal] = useState(false)
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const inFlightGenerations = useRef<Map<string, number>>(new Map())
@@ -576,12 +577,18 @@ export function AppShell({
     showToast(`Feriado "${cleanName}" movido para ${fmtBrDate(toDate)}.`)
   }
 
-  async function handleExportXlsx() {
+  async function performExportXlsx() {
     try {
       const res = await fetch('/planilha_template.xlsx')
       if (!res.ok) throw new Error('Modelo planilha_template.xlsx não encontrado.')
       const templateBuf = new Uint8Array(await res.arrayBuffer())
-      const exported = exportXlsxFromTemplate(templateBuf, monthRecord, vacations.periods)
+      const exported = exportXlsxFromTemplate(
+        templateBuf,
+        monthRecord,
+        vacations.periods,
+        profile.fullName,
+        profile.cpf
+      )
       const safeBytes = new Uint8Array(exported)
       const blob = new Blob([safeBytes.buffer], {
         type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
@@ -598,6 +605,14 @@ export function AppShell({
     } catch (err) {
       showToast(`Erro ao exportar planilha: ${err instanceof Error ? err.message : 'desconhecido'}`)
     }
+  }
+
+  function handleExportXlsx() {
+    if (digitsOnlyCpf(profile.cpf).length < 11) {
+      setShowMissingCpfModal(true)
+      return
+    }
+    void performExportXlsx()
   }
 
   async function handleFileSelected(e: React.ChangeEvent<HTMLInputElement>) {
@@ -1402,6 +1417,64 @@ export function AppShell({
                 className="px-4 h-10 rounded-lg bg-[#2563EB] text-white text-sm font-semibold hover:bg-blue-700"
               >
                 Importar {csvPreview.days.length} dias
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Missing CPF Warning Modal */}
+      {showMissingCpfModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="missing-cpf-title"
+          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+        >
+          <div className="bg-white dark:bg-[#1E293B] border border-[#E2E8F0] dark:border-[#334155] rounded-2xl max-w-md w-full p-5 shadow-xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-100 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 id="missing-cpf-title" className="text-base font-bold text-[#1E293B] dark:text-[#F8FAFC]">
+                  CPF não cadastrado
+                </h3>
+                <p className="text-xs leading-relaxed text-[#475569] dark:text-[#94A3B8]">
+                  Você ainda não tem um CPF salvo no perfil. A planilha será gerada com o campo CPF em branco —
+                  lembre-se de preenchê-lo manualmente antes de enviar, ou salve seu CPF na aba{' '}
+                  <strong className="text-[#1E293B] dark:text-[#F8FAFC]">Perfil</strong> para preenchimento automático.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowMissingCpfModal(false)}
+                className="px-3.5 min-h-[44px] rounded-xl text-xs font-semibold text-[#475569] dark:text-[#94A3B8] hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMissingCpfModal(false)
+                  setTab('PERFIL')
+                }}
+                className="px-3.5 min-h-[44px] rounded-xl border border-[#CBD5E1] dark:border-[#475569] text-xs font-semibold text-[#1E293B] dark:text-[#F8FAFC] hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                Ir para Perfil
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMissingCpfModal(false)
+                  void performExportXlsx()
+                }}
+                className="px-4 min-h-[44px] rounded-xl bg-[#2563EB] text-white text-xs font-bold hover:bg-blue-700"
+              >
+                Exportar mesmo assim
               </button>
             </div>
           </div>

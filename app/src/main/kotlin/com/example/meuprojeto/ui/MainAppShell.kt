@@ -84,6 +84,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.meuprojeto.BuildConfig
+import com.example.meuprojeto.data.CpfUtils
 import com.example.meuprojeto.data.DefaultTimes
 import com.example.meuprojeto.data.TurnstileImportPreview
 import com.example.meuprojeto.data.XlsxImportPreview
@@ -107,6 +108,12 @@ private enum class AppTab(
     HORAS_EXTRAS("Extras", "Banco de horas", PontoIcons.TrendingUp),
     FERIAS("Férias", "Saldo e períodos", PontoIcons.Sun),
     PERFIL("Perfil", "Conta e regras", PontoIcons.User)
+}
+
+private enum class PendingExportAction {
+    DOWNLOADS,
+    SAVE_AS,
+    SHARE
 }
 
 /**
@@ -381,6 +388,7 @@ private fun MainAppShell(
     var currentTab by rememberSaveable { mutableStateOf(AppTab.PONTO) }
     var showExportMenu by remember { mutableStateOf(false) }
     var showFabSheet by remember { mutableStateOf(false) }
+    var pendingExportAction by remember { mutableStateOf<PendingExportAction?>(null) }
 
     val openSpreadsheetLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -396,11 +404,70 @@ private fun MainAppShell(
         )
     ) { uri ->
         if (uri != null) {
-            pontoViewModel.exportTo(uri)
+            pontoViewModel.exportTo(
+                uri = uri,
+                employeeName = authState.profile.fullName,
+                employeeCpf = authState.profile.cpf
+            )
         } else {
             scope.launch {
                 snackbarHostState.showSnackbar("Salvamento cancelado. Dica: use \"Salvar em Downloads\" para salvar direto.")
             }
+        }
+    }
+
+    fun executeExport(action: PendingExportAction) {
+        val fullName = authState.profile.fullName
+        val cpf = authState.profile.cpf
+        when (action) {
+            PendingExportAction.DOWNLOADS -> {
+                pontoViewModel.exportToDownloads(fullName, cpf)
+            }
+
+            PendingExportAction.SAVE_AS -> {
+                runCatching {
+                    saveDocumentLauncher.launch(pontoViewModel.suggestedFileName())
+                }.onFailure { err ->
+                    scope.launch {
+                        snackbarHostState.showSnackbar(
+                            "Erro ao abrir seletor: ${err.localizedMessage ?: "use Salvar em Downloads"}"
+                        )
+                    }
+                }
+            }
+
+            PendingExportAction.SHARE -> {
+                scope.launch {
+                    runCatching {
+                        val uri = pontoViewModel.exportForShare(fullName, cpf)
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            clipData = ClipData.newUri(
+                                context.contentResolver,
+                                pontoViewModel.suggestedFileName(),
+                                uri
+                            )
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        context.startActivity(
+                            Intent.createChooser(shareIntent, "Compartilhar planilha")
+                        )
+                    }.onFailure { err ->
+                        snackbarHostState.showSnackbar(
+                            "Erro ao compartilhar: ${err.localizedMessage ?: "desconhecido"}"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun requestExport(action: PendingExportAction) {
+        if (CpfUtils.digitsOnly(authState.profile.cpf).length < 11) {
+            pendingExportAction = action
+        } else {
+            executeExport(action)
         }
     }
 
@@ -490,7 +557,7 @@ private fun MainAppShell(
                                     text = { Text("Salvar em Downloads") },
                                     onClick = {
                                         showExportMenu = false
-                                        pontoViewModel.exportToDownloads()
+                                        requestExport(PendingExportAction.DOWNLOADS)
                                     }
                                 )
                                 DropdownMenuItem(
@@ -500,15 +567,7 @@ private fun MainAppShell(
                                     text = { Text("Salvar como… (escolher pasta)") },
                                     onClick = {
                                         showExportMenu = false
-                                        runCatching {
-                                            saveDocumentLauncher.launch(pontoViewModel.suggestedFileName())
-                                        }.onFailure { err ->
-                                            scope.launch {
-                                                snackbarHostState.showSnackbar(
-                                                    "Erro ao abrir seletor: ${err.localizedMessage ?: "use Salvar em Downloads"}"
-                                                )
-                                            }
-                                        }
+                                        requestExport(PendingExportAction.SAVE_AS)
                                     }
                                 )
                                 DropdownMenuItem(
@@ -518,28 +577,7 @@ private fun MainAppShell(
                                     text = { Text("Compartilhar…") },
                                     onClick = {
                                         showExportMenu = false
-                                        scope.launch {
-                                            runCatching {
-                                                val uri = pontoViewModel.exportForShare()
-                                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                                    type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-                                                    putExtra(Intent.EXTRA_STREAM, uri)
-                                                    clipData = ClipData.newUri(
-                                                        context.contentResolver,
-                                                        pontoViewModel.suggestedFileName(),
-                                                        uri
-                                                    )
-                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                                }
-                                                context.startActivity(
-                                                    Intent.createChooser(shareIntent, "Compartilhar planilha")
-                                                )
-                                            }.onFailure { err ->
-                                                snackbarHostState.showSnackbar(
-                                                    "Erro ao compartilhar: ${err.localizedMessage ?: "desconhecido"}"
-                                                )
-                                            }
-                                        }
+                                        requestExport(PendingExportAction.SHARE)
                                     }
                                 )
                             }
@@ -951,6 +989,63 @@ private fun MainAppShell(
             dismissButton = {
                 TextButton(onClick = authViewModel::dismissPasswordReset) {
                     Text("Agora não")
+                }
+            }
+        )
+    }
+
+    pendingExportAction?.let { action ->
+        val extended = PontoTheme.colors
+        AlertDialog(
+            onDismissRequest = { pendingExportAction = null },
+            shape = RoundedCornerShape(PontoDimens.RadiusXl),
+            icon = {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(extended.warningContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = PontoIcons.AlertTriangle,
+                        contentDescription = null,
+                        modifier = Modifier.size(22.dp),
+                        tint = extended.warning
+                    )
+                }
+            },
+            title = { Text("CPF não cadastrado") },
+            text = {
+                Text(
+                    text = "Você ainda não tem um CPF salvo no perfil. A planilha será gerada com o campo CPF em branco — lembre-se de preenchê-lo manualmente antes de enviar, ou salve seu CPF na aba Perfil para preenchimento automático.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingExportAction = null
+                        executeExport(action)
+                    },
+                    shape = RoundedCornerShape(PontoDimens.RadiusSm)
+                ) {
+                    Text("Exportar mesmo assim")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = {
+                            pendingExportAction = null
+                            currentTab = AppTab.PERFIL
+                        }
+                    ) {
+                        Text("Ir para Perfil")
+                    }
+                    TextButton(onClick = { pendingExportAction = null }) {
+                        Text("Cancelar")
+                    }
                 }
             }
         )

@@ -82,4 +82,39 @@ describe('xlsxExporter', () => {
     expect(sharedXml).toContain('Atestado &amp; teste')
     expect(sharedXml).toContain('Férias')
   })
+
+  it('writes employee name and formatted CPF into D4/D5 and clears D5 when CPF is empty', () => {
+    const templatePath = path.resolve(__dirname, '../../web/public/planilha_template.xlsx')
+    const templateBytes = new Uint8Array(fs.readFileSync(templatePath))
+    const emptyMonth = { year: 2026, month: 12, days: [] }
+
+    function resolveCell(outBytes: Uint8Array, ref: string): string | null {
+      const zipMap = unzipSync(outBytes)
+      const sheetXml = strFromU8(zipMap['xl/worksheets/sheet1.xml'])
+      const sharedXml = strFromU8(zipMap['xl/sharedStrings.xml'])
+      const strings = Array.from(sharedXml.matchAll(/<si\b[^>]*>([\s\S]*?)<\/si>/g)).map((m) =>
+        Array.from(m[1].matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g))
+          .map((tm) => tm[1])
+          .join('')
+      )
+      const cell = new RegExp(`<c r="${ref}"([^>]*)(?:/>|>([\\s\\S]*?)</c>)`).exec(sheetXml)
+      if (!cell || !cell[1].includes('t="s"')) return null
+      const idx = /<v>(\d+)<\/v>/.exec(cell[2] || '')
+      return idx ? strings[Number(idx[1])] : null
+    }
+
+    const withCpf = exportXlsxFromTemplate(
+      templateBytes,
+      emptyMonth,
+      [],
+      'Guilherme Oliveira',
+      '12345678901'
+    )
+    expect(resolveCell(withCpf, 'D4')).toBe('Guilherme Oliveira')
+    expect(resolveCell(withCpf, 'D5')).toBe('123.456.789-01')
+
+    const withoutCpf = exportXlsxFromTemplate(templateBytes, emptyMonth, [], 'Maria Silva', '')
+    expect(resolveCell(withoutCpf, 'D4')).toBe('Maria Silva')
+    expect(resolveCell(withoutCpf, 'D5')).toBeNull()
+  })
 })

@@ -173,6 +173,62 @@ class XlsxExporterTest {
         assertTrue(templateMap.containsKey("xl/media/image1.png"))
     }
 
+    @Test
+    fun exportWritesEmployeeNameAndFormattedCpfAndClearsCpfWhenBlank() {
+        val templateFile = File("src/main/assets/planilha_template.xlsx")
+        assertTrue(templateFile.exists())
+        val month = MonthRecord(year = 2026, month = 12, days = emptyList())
+
+        fun extractSharedStringForCell(bytes: ByteArray, ref: String): String? {
+            val map = readZipEntries(bytes).toMap()
+            val sheetXml = map.getValue("xl/worksheets/sheet1.xml").toString(Charsets.UTF_8)
+            val sharedStringsXml = map.getValue("xl/sharedStrings.xml").toString(Charsets.UTF_8)
+            val sharedStrings = Regex("""<si\b[^>]*>.*?</si>""", setOf(RegexOption.DOT_MATCHES_ALL))
+                .findAll(sharedStringsXml)
+                .map { siMatch ->
+                    Regex("""<t\b[^>]*>(.*?)</t>""", setOf(RegexOption.DOT_MATCHES_ALL))
+                        .findAll(siMatch.value)
+                        .joinToString("") { it.groupValues[1] }
+                }.toList()
+
+            val match = Regex("""<c r="$ref"([^>]*)(?:/>|>(.*?)</c>)""", setOf(RegexOption.DOT_MATCHES_ALL))
+                .find(sheetXml) ?: return null
+            if (!match.groupValues[1].contains("""t="s"""")) return null
+            val idxMatch = Regex("""<v>(\d+)</v>""").find(match.groupValues[2]) ?: return null
+            return sharedStrings[idxMatch.groupValues[1].toInt()]
+        }
+
+        val withCpfBytes = ByteArrayOutputStream().use { baos ->
+            templateFile.inputStream().use { input ->
+                XlsxExporter.export(
+                    template = input,
+                    output = baos,
+                    month = month,
+                    employeeName = "Guilherme Oliveira",
+                    employeeCpf = "12345678901"
+                )
+            }
+            baos.toByteArray()
+        }
+        assertEquals("Guilherme Oliveira", extractSharedStringForCell(withCpfBytes, "D4"))
+        assertEquals("123.456.789-01", extractSharedStringForCell(withCpfBytes, "D5"))
+
+        val withoutCpfBytes = ByteArrayOutputStream().use { baos ->
+            templateFile.inputStream().use { input ->
+                XlsxExporter.export(
+                    template = input,
+                    output = baos,
+                    month = month,
+                    employeeName = "Maria Silva",
+                    employeeCpf = ""
+                )
+            }
+            baos.toByteArray()
+        }
+        assertEquals("Maria Silva", extractSharedStringForCell(withoutCpfBytes, "D4"))
+        assertEquals(null, extractSharedStringForCell(withoutCpfBytes, "D5"))
+    }
+
     private fun readZipEntries(bytes: ByteArray): List<Pair<String, ByteArray>> {
         val entries = mutableListOf<Pair<String, ByteArray>>()
         ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
